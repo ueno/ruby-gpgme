@@ -1,6 +1,6 @@
 Gem::Specification.new do |s|
   s.name              = 'gpgme'
-  s.version           = '2.1.0'
+  s.version           = '2.1.1'
   s.authors           = ['Daiki Ueno', 'Albert Llop']
   s.date              = '2026-11-26'
   s.email             = 'ueno@gnu.org'
