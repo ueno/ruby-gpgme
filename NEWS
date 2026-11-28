@@ -1,3 +1,10 @@
+2.1.1 November 28, 2026
+
+- Fix "Cannot malloc during GC" crash when compacting Ctx objects (#223)
+- Add Ctx#set_engine_info to configure the engine per context (#105)
+- Move recipe definitions in dependencies.yml (#192)
+- Don't gitignore project file (#217)
+
 2.1.0 November 26, 2026
 
 - Require Ruby 3.1 or later (#221)
