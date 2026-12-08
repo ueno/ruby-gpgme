@@ -39,6 +39,35 @@ describe "GPGME native extension" do
     end
   end
 
+  describe "write callback" do
+    it "fails when the callback returns a negative or too large count" do
+      [-1, -4, 100].each do |result|
+        callbacks = Object.new
+        callbacks.define_singleton_method(:write) { |_hook, _buffer, _len| result }
+        data = GPGME::Data.from_callbacks(callbacks)
+        error = result < 0 ? Errno::EIO : Errno::EINVAL
+        assert_raises(error) { data.write("abc") }
+      end
+    end
+  end
+
+  describe "seek callback" do
+    it "fails when the callback returns a negative position" do
+      callbacks = Object.new
+      def callbacks.read(_hook, _length) = nil
+      def callbacks.seek(_hook, _offset, _whence) = -4
+      data = GPGME::Data.from_callbacks(callbacks)
+      assert_raises(Errno::EINVAL) { data.seek(0) }
+    end
+  end
+
+  describe :gpgme_data_read do
+    it "rejects a negative length" do
+      data = GPGME::Data.new("A" * 4096)
+      assert_raises(ArgumentError) { GPGME::gpgme_data_read(data, -1) }
+    end
+  end
+
   describe :gpgme_op_export_ext do
     it "exports every key in the pattern array" do
       shas = KEYS.first(3).map { |key| key[:sha] }
