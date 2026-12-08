@@ -556,6 +556,7 @@ write_cb (void *handle, const void *buffer, size_t size)
 {
   VALUE vcb = (VALUE)handle, vcbs, vhook_value, vbuffer, vnwrite;
   rb_encoding *enc;
+  long nwrite;
 
   vcbs = rb_ary_entry (vcb, 0);
   vhook_value = rb_ary_entry (vcb, 1);
@@ -572,7 +573,21 @@ write_cb (void *handle, const void *buffer, size_t size)
 
   vnwrite = rb_funcall (vcbs, rb_intern ("write"), 3,
                         vhook_value, vbuffer, LONG2NUM(size));
-  return NUM2LONG(vnwrite);
+  nwrite = NUM2LONG(vnwrite);
+  /* libgpgme moves its buffer pointer by the result.  It retries a
+     negative result if errno is EINTR, so a negative result with a stale
+     errno would move the pointer before the buffer.  */
+  if (nwrite < 0)
+    {
+      errno = EIO;
+      return -1;
+    }
+  if ((size_t)nwrite > size)
+    {
+      errno = EINVAL;
+      return -1;
+    }
+  return nwrite;
 }
 
 static off_t
@@ -586,9 +601,18 @@ seek_cb (void *handle, off_t offset, int whence)
 
   if (rb_respond_to (vcbs, id_seek))
     {
+      off_t pos;
+
       vpos = rb_funcall (vcbs, id_seek, 3,
                          vhook_value, LONG2NUM(offset), INT2FIX(whence));
-      return NUM2LONG(vpos);
+      pos = NUM2LONG(vpos);
+      /* Don't leave a stale errno, such as EINTR, with an error.  */
+      if (pos < 0)
+        {
+          errno = EINVAL;
+          return -1;
+        }
+      return pos;
     }
   errno = ENOSYS;
   return -1;
@@ -636,6 +660,8 @@ rb_s_gpgme_data_read (VALUE dummy, VALUE vdh, VALUE vlength)
   VALUE vbuffer = Qnil;
 
   UNWRAP_GPGME_DATA(vdh, dh);
+  if (length < 0)
+    rb_raise (rb_eArgError, "negative length");
 
   buffer = ALLOC_N (char, length);
   nread = gpgme_data_read (dh, buffer, length);
