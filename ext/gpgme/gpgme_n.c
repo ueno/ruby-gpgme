@@ -2806,28 +2806,23 @@ rb_s_gpgme_op_encrypt (VALUE dummy, VALUE vctx, VALUE vrecp, VALUE vflags,
   gpgme_key_t *recp = NULL;
   gpgme_data_t plain, cipher;
   gpgme_error_t err;
+  int flags;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  /* If RECP is `NULL', symmetric rather than public key encryption is
-     performed. */
-  if (!NIL_P(vrecp))
-    {
-      int i;
-      recp = ALLOC_N(gpgme_key_t, RARRAY_LEN(vrecp) + 1);
-      for (i = 0; i < RARRAY_LEN(vrecp); i++)
-        UNWRAP_GPGME_KEY(RARRAY_PTR(vrecp)[i], recp[i]);
-      recp[i] = NULL;
-    }
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
+  flags = NUM2INT(vflags);
+  /* If RECP is `NULL', symmetric rather than public key encryption is
+     performed.  Convert it last, so nothing can raise and leak it.  */
+  if (!NIL_P(vrecp))
+    recp = key_array_new (vrecp);
 
-  err = gpgme_op_encrypt (ctx, recp, NUM2INT(vflags), plain, cipher);
-  if (recp)
-    xfree (recp);
+  err = gpgme_op_encrypt (ctx, recp, flags, plain, cipher);
+  xfree (recp);
 
   RB_GC_GUARD(vctx);
   RB_GC_GUARD(vrecp);
@@ -2845,32 +2840,27 @@ rb_s_gpgme_op_encrypt_start (VALUE dummy, VALUE vctx, VALUE vrecp,
   gpgme_key_t *recp = NULL;
   gpgme_data_t plain, cipher;
   gpgme_error_t err;
+  int flags;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  /* If RECP is `NULL', symmetric rather than public key encryption is
-     performed. */
-  if (!NIL_P(vrecp))
-    {
-      int i;
-      recp = ALLOC_N(gpgme_key_t, RARRAY_LEN(vrecp) + 1);
-      for (i = 0; i < RARRAY_LEN(vrecp); i++)
-        UNWRAP_GPGME_KEY(RARRAY_PTR(vrecp)[i], recp[i]);
-      recp[i] = NULL;
-    }
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
+  flags = NUM2INT(vflags);
+  /* If RECP is `NULL', symmetric rather than public key encryption is
+     performed.  Convert it last, so nothing can raise and leak it.  */
+  if (!NIL_P(vrecp))
+    recp = key_array_new (vrecp);
 
-  err = gpgme_op_encrypt_start (ctx, recp, NUM2INT(vflags), plain, cipher);
+  err = gpgme_op_encrypt_start (ctx, recp, flags, plain, cipher);
+  xfree (recp);
   /* libgpgme uses the data objects until the operation completes. */
   if (!err)
     owner_ref_set (ctx, CTX_REF_OP_ARGS,
                    rb_ary_new_from_args (2, vplain, vcipher));
-  if (recp)
-    xfree (recp);
   return LONG2NUM(err);
 }
 
@@ -2915,28 +2905,23 @@ rb_s_gpgme_op_encrypt_sign (VALUE dummy, VALUE vctx, VALUE vrecp, VALUE vflags,
   gpgme_key_t *recp = NULL;
   gpgme_data_t plain, cipher;
   gpgme_error_t err;
+  int flags;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  /* If RECP is `NULL', symmetric rather than public key encryption is
-     performed. */
-  if (!NIL_P(vrecp))
-    {
-      int i;
-      recp = ALLOC_N(gpgme_key_t, RARRAY_LEN(vrecp) + 1);
-      for (i = 0; i < RARRAY_LEN(vrecp); i++)
-        UNWRAP_GPGME_KEY(RARRAY_PTR(vrecp)[i], recp[i]);
-      recp[i] = NULL;
-    }
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
+  flags = NUM2INT(vflags);
+  /* If RECP is `NULL', symmetric rather than public key encryption is
+     performed.  Convert it last, so nothing can raise and leak it.  */
+  if (!NIL_P(vrecp))
+    recp = key_array_new (vrecp);
 
-  err = gpgme_op_encrypt_sign (ctx, recp, NUM2INT(vflags), plain, cipher);
-  if (recp)
-    xfree (recp);
+  err = gpgme_op_encrypt_sign (ctx, recp, flags, plain, cipher);
+  xfree (recp);
 
   RB_GC_GUARD(vctx);
   RB_GC_GUARD(vrecp);
@@ -2954,33 +2939,27 @@ rb_s_gpgme_op_encrypt_sign_start (VALUE dummy, VALUE vctx, VALUE vrecp,
   gpgme_key_t *recp = NULL;
   gpgme_data_t plain, cipher;
   gpgme_error_t err;
+  int flags;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  /* If RECP is `NULL', symmetric rather than public key encryption is
-     performed. */
-  if (!NIL_P(vrecp))
-    {
-      int i;
-      recp = ALLOC_N(gpgme_key_t, RARRAY_LEN(vrecp) + 1);
-      for (i = 0; i < RARRAY_LEN(vrecp); i++)
-        UNWRAP_GPGME_KEY(RARRAY_PTR(vrecp)[i], recp[i]);
-      recp[i] = NULL;
-    }
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
+  flags = NUM2INT(vflags);
+  /* If RECP is `NULL', symmetric rather than public key encryption is
+     performed.  Convert it last, so nothing can raise and leak it.  */
+  if (!NIL_P(vrecp))
+    recp = key_array_new (vrecp);
 
-  err = gpgme_op_encrypt_sign_start (ctx, recp, NUM2INT(vflags), plain,
-                                     cipher);
+  err = gpgme_op_encrypt_sign_start (ctx, recp, flags, plain, cipher);
+  xfree (recp);
   /* libgpgme uses the data objects until the operation completes. */
   if (!err)
     owner_ref_set (ctx, CTX_REF_OP_ARGS,
                    rb_ary_new_from_args (2, vplain, vcipher));
-  if (recp)
-    xfree (recp);
   return LONG2NUM(err);
 }
 

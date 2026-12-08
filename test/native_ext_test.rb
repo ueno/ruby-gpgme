@@ -237,6 +237,23 @@ describe "GPGME native extension" do
       end
     end
 
+    it "raise when the recipients of an encrypt are not an Array" do
+      GPGME::Ctx.new do |ctx|
+        %i[gpgme_op_encrypt gpgme_op_encrypt_start
+           gpgme_op_encrypt_sign gpgme_op_encrypt_sign_start].each do |op|
+          # An embedded String has the size of an Array, so a missing
+          # type check would read its bytes as the element pointer.
+          assert_raises(TypeError) do
+            GPGME.send(op, ctx, "AAAAAAAABBBBBBBB", 0, GPGME::Data.new("x"),
+                       GPGME::Data.new)
+          end
+          assert_raises(TypeError) do
+            GPGME.send(op, ctx, [1], 0, GPGME::Data.new("x"), GPGME::Data.new)
+          end
+        end
+      end
+    end
+
     it "accept elements that convert with to_str" do
       sha = Object.new
       sha.define_singleton_method(:to_str) { KEYS.first[:sha].dup }
