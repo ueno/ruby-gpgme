@@ -173,7 +173,7 @@ class PassphraseCallback
 
   def call(*args)
     fd = args.last
-    io = IO.for_fd(fd, 'w')
+    io = IO.for_fd(fd, 'w', autoclose: false)
     io.puts(@passphrase)
     io.flush
   end

@@ -254,7 +254,7 @@ module GPGME
     #
     # @example this method will simply return +maria+ as password.
     #  def pass_function(obj, uid_hint, passphrase_info, prev_was_bad, fd)
-    #    io = IO.for_fd(fd, 'w')
+    #    io = IO.for_fd(fd, 'w', autoclose: false)
     #    io.puts "maria"
     #    io.flush
     #  end
@@ -265,7 +265,7 @@ module GPGME
     #    $stderr.flush
     #    begin
     #      system('stty -echo')
-    #      io = IO.for_fd(fd, 'w')
+    #      io = IO.for_fd(fd, 'w', autoclose: false)
     #      io.puts(gets)
     #      io.flush
     #    ensure

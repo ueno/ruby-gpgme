@@ -9,7 +9,7 @@ require 'gpgme'
 #   $stderr.flush
 #   begin
 #     system('stty -echo')
-#     io = IO.for_fd(fd, 'w')
+#     io = IO.for_fd(fd, 'w', autoclose: false)
 #     io.puts(gets)
 #     io.flush
 #   ensure
