@@ -351,6 +351,7 @@ rb_s_gpgme_get_engine_info (VALUE dummy, VALUE rinfo)
   gpgme_error_t err;
   long idx;
 
+  Check_Type (rinfo, T_ARRAY);
   err = gpgme_get_engine_info (&info);
   if (gpgme_err_code(err) == GPG_ERR_NO_ERROR)
     {
@@ -391,6 +392,7 @@ rb_s_gpgme_ctx_get_engine_info (VALUE dummy, VALUE vctx, VALUE rinfo)
 
   gpgme_ctx_t ctx;
 
+  Check_Type (rinfo, T_ARRAY);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
@@ -471,8 +473,10 @@ static VALUE
 rb_s_gpgme_data_new (VALUE dummy, VALUE rdh)
 {
   gpgme_data_t dh;
-  gpgme_error_t err = gpgme_data_new (&dh);
+  gpgme_error_t err;
 
+  Check_Type (rdh, T_ARRAY);
+  err = gpgme_data_new (&dh);
   if (gpgme_err_code(err) == GPG_ERR_NO_ERROR)
     rb_ary_store (rdh, 0, WRAP_GPGME_DATA(dh));
   return LONG2NUM(err);
@@ -487,6 +491,7 @@ rb_s_gpgme_data_new_from_mem (VALUE dummy, VALUE rdh, VALUE vbuffer,
   size_t size = NUM2UINT(vsize);
   gpgme_error_t err;
 
+  Check_Type (rdh, T_ARRAY);
   StringValue(vbuffer);
   if ((size_t)RSTRING_LEN(vbuffer) < size)
     rb_raise (rb_eArgError, "argument out of range");
@@ -504,7 +509,10 @@ static VALUE
 rb_s_gpgme_data_new_from_fd (VALUE dummy, VALUE rdh, VALUE vfd)
 {
   gpgme_data_t dh;
-  gpgme_error_t err = gpgme_data_new_from_fd (&dh, NUM2INT(vfd));
+  gpgme_error_t err;
+
+  Check_Type (rdh, T_ARRAY);
+  err = gpgme_data_new_from_fd (&dh, NUM2INT(vfd));
   if (gpgme_err_code(err) == GPG_ERR_NO_ERROR)
     rb_ary_store (rdh, 0, WRAP_GPGME_DATA(dh));
   return LONG2NUM(err);
@@ -515,8 +523,8 @@ read_cb (void *handle, void *buffer, size_t size)
 {
   VALUE vcb = (VALUE)handle, vcbs, vhook_value, vbuffer;
 
-  vcbs = RARRAY_PTR(vcb)[0];
-  vhook_value = RARRAY_PTR(vcb)[1];
+  vcbs = rb_ary_entry (vcb, 0);
+  vhook_value = rb_ary_entry (vcb, 1);
 
   vbuffer = rb_funcall (vcbs, rb_intern ("read"), 2, vhook_value,
                         LONG2NUM(size));
@@ -539,8 +547,8 @@ write_cb (void *handle, const void *buffer, size_t size)
   VALUE vcb = (VALUE)handle, vcbs, vhook_value, vbuffer, vnwrite;
   rb_encoding *enc;
 
-  vcbs = RARRAY_PTR(vcb)[0];
-  vhook_value = RARRAY_PTR(vcb)[1];
+  vcbs = rb_ary_entry (vcb, 0);
+  vhook_value = rb_ary_entry (vcb, 1);
   vbuffer = rb_str_new (buffer, size);
 
   /* Associate encoding with the buffer string.
@@ -563,8 +571,8 @@ seek_cb (void *handle, off_t offset, int whence)
   VALUE vcb = (VALUE)handle, vcbs, vhook_value, vpos;
   ID id_seek = rb_intern ("seek");
 
-  vcbs = RARRAY_PTR(vcb)[0];
-  vhook_value = RARRAY_PTR(vcb)[1];
+  vcbs = rb_ary_entry (vcb, 0);
+  vhook_value = rb_ary_entry (vcb, 1);
 
   if (rb_respond_to (vcbs, id_seek))
     {
@@ -590,8 +598,10 @@ rb_s_gpgme_data_new_from_cbs (VALUE dummy, VALUE rdh, VALUE vcbs,
 {
   gpgme_data_t dh;
   gpgme_error_t err;
-  VALUE vcbs_handle = rb_ary_new ();
+  VALUE vcbs_handle;
 
+  Check_Type (rdh, T_ARRAY);
+  vcbs_handle = rb_ary_new ();
   rb_ary_push (vcbs_handle, vcbs);
   rb_ary_push (vcbs_handle, vhandle);
 
@@ -724,6 +734,8 @@ rb_s_gpgme_new (VALUE dummy, VALUE rctx)
   gpgme_error_t err;
   VALUE vctx;
   int state;
+
+  Check_Type (rctx, T_ARRAY);
 
   /* Allocate the wrapper and the entry before the context exists, so
      an exception from either leaks nothing.  The wrapper holds NULL
@@ -975,8 +987,8 @@ passphrase_cb (void *hook, const char *uid_hint, const char *passphrase_info,
 {
   VALUE vcb = (VALUE)hook, vpassfunc, vhook_value;
 
-  vpassfunc = RARRAY_PTR(vcb)[0];
-  vhook_value = RARRAY_PTR(vcb)[1];
+  vpassfunc = rb_ary_entry (vcb, 0);
+  vhook_value = rb_ary_entry (vcb, 1);
 
   rb_funcall (vpassfunc, rb_intern ("call"), 5,
               vhook_value,
@@ -1007,6 +1019,20 @@ rb_s_gpgme_set_passphrase_cb (VALUE dummy, VALUE vctx, VALUE vpassfunc,
   return Qnil;
 }
 
+/* Store the function and the hook value of the callback array VCB into
+   the output arrays.  VCB is nil if no callback was set.  It comes from
+   an instance variable that Ruby code can replace, so check it too.  */
+static void
+callback_get (VALUE vcb, VALUE rfunc, VALUE rhook_value)
+{
+  Check_Type (rfunc, T_ARRAY);
+  Check_Type (rhook_value, T_ARRAY);
+  if (!NIL_P(vcb))
+    Check_Type (vcb, T_ARRAY);
+  rb_ary_store (rfunc, 0, NIL_P(vcb) ? Qnil : rb_ary_entry (vcb, 0));
+  rb_ary_store (rhook_value, 0, NIL_P(vcb) ? Qnil : rb_ary_entry (vcb, 1));
+}
+
 static VALUE
 rb_s_gpgme_get_passphrase_cb (VALUE dummy, VALUE vctx, VALUE rpassfunc,
                               VALUE rhook_value)
@@ -1014,9 +1040,7 @@ rb_s_gpgme_get_passphrase_cb (VALUE dummy, VALUE vctx, VALUE rpassfunc,
   VALUE vcb = rb_iv_get (vctx, "@passphrase_cb");
 
   /* No need to call gpgme_get_passphrase_cb. */
-  /* VCB is nil if no callback was set. */
-  rb_ary_store (rpassfunc, 0, NIL_P(vcb) ? Qnil : RARRAY_AREF(vcb, 0));
-  rb_ary_store (rhook_value, 0, NIL_P(vcb) ? Qnil : RARRAY_AREF(vcb, 1));
+  callback_get (vcb, rpassfunc, rhook_value);
   return Qnil;
 }
 
@@ -1026,8 +1050,8 @@ status_cb (void *hook, const char *keyword, const char *args)
 {
   VALUE vcb = (VALUE)hook, vstatusfunc, vhook_value;
 
-  vstatusfunc = RARRAY_PTR(vcb)[0];
-  vhook_value = RARRAY_PTR(vcb)[1];
+  vstatusfunc = rb_ary_entry (vcb, 0);
+  vhook_value = rb_ary_entry (vcb, 1);
 
   rb_funcall (vstatusfunc, rb_intern ("call"), 3,
               vhook_value,
@@ -1063,9 +1087,7 @@ rb_s_gpgme_get_status_cb (VALUE dummy, VALUE vctx, VALUE rstatusfunc,
   VALUE vcb = rb_iv_get (vctx, "@status_cb");
 
   /* No need to call gpgme_get_status_cb. */
-  /* VCB is nil if no callback was set. */
-  rb_ary_store (rstatusfunc, 0, NIL_P(vcb) ? Qnil : RARRAY_AREF(vcb, 0));
-  rb_ary_store (rhook_value, 0, NIL_P(vcb) ? Qnil : RARRAY_AREF(vcb, 1));
+  callback_get (vcb, rstatusfunc, rhook_value);
   return Qnil;
 }
 #endif
@@ -1075,8 +1097,8 @@ progress_cb (void *hook, const char *what, int type, int current, int total)
 {
   VALUE vcb = (VALUE)hook, vprogfunc, vhook_value;
 
-  vprogfunc = RARRAY_PTR(vcb)[0];
-  vhook_value = RARRAY_PTR(vcb)[1];
+  vprogfunc = rb_ary_entry (vcb, 0);
+  vhook_value = rb_ary_entry (vcb, 1);
 
   rb_funcall (vprogfunc, rb_intern ("call"), 5, vhook_value,
               rb_str_new2 (what), INT2NUM(type), INT2NUM(current),
@@ -1109,9 +1131,8 @@ rb_s_gpgme_get_progress_cb (VALUE dummy, VALUE vctx, VALUE rprogfunc,
                             VALUE rhook_value)
 {
   VALUE vcb = rb_iv_get (vctx, "@progress_cb");
-  /* VCB is nil if no callback was set. */
-  rb_ary_store (rprogfunc, 0, NIL_P(vcb) ? Qnil : RARRAY_AREF(vcb, 0));
-  rb_ary_store (rhook_value, 0, NIL_P(vcb) ? Qnil : RARRAY_AREF(vcb, 1));
+
+  callback_get (vcb, rprogfunc, rhook_value);
   return Qnil;
 }
 
@@ -1424,6 +1445,7 @@ rb_s_gpgme_op_keylist_next (VALUE dummy, VALUE vctx, VALUE rkey)
   gpgme_key_t key;
   gpgme_error_t err;
 
+  Check_Type (rkey, T_ARRAY);
   CHECK_KEYLIST_IN_PROGRESS(vctx);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
@@ -1468,6 +1490,7 @@ rb_s_gpgme_get_key (VALUE dummy, VALUE vctx, VALUE vfpr, VALUE rkey,
   gpgme_error_t err;
   gpgme_key_t key;
 
+  Check_Type (rkey, T_ARRAY);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
@@ -2041,8 +2064,8 @@ edit_cb_shim (void *hook, const char *keyword, const char *args, int fd)
   VALUE vcb = (VALUE) hook, veditfunc, vhook_value;
   gpgme_status_code_t status;
 
-  veditfunc = RARRAY_PTR (vcb)[0];
-  vhook_value = RARRAY_PTR (vcb)[1];
+  veditfunc = rb_ary_entry (vcb, 0);
+  vhook_value = rb_ary_entry (vcb, 1);
 
   status = keyword_to_status_code (keyword);
 
@@ -2194,8 +2217,8 @@ edit_cb (void *hook, gpgme_status_code_t status, const char *args, int fd)
   VALUE vcb = (VALUE)hook, veditfunc, vhook_value;
 
 
-  veditfunc = RARRAY_PTR(vcb)[0];
-  vhook_value = RARRAY_PTR(vcb)[1];
+  veditfunc = rb_ary_entry (vcb, 0);
+  vhook_value = rb_ary_entry (vcb, 1);
 
   rb_funcall (veditfunc, rb_intern ("call"), 4, vhook_value, INT2FIX(status),
               rb_str_new2 (args), INT2NUM(fd));
@@ -2359,6 +2382,7 @@ rb_s_gpgme_op_trustlist_next (VALUE dummy, VALUE vctx, VALUE ritem)
   gpgme_error_t err;
   VALUE vitem;
 
+  Check_Type (ritem, T_ARRAY);
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
@@ -2968,6 +2992,8 @@ rb_s_gpgme_wait (VALUE dummy, VALUE vctx, VALUE rstatus, VALUE vhang)
 {
   gpgme_ctx_t ctx = NULL, ret;
   gpgme_error_t status;
+
+  Check_Type (rstatus, T_ARRAY);
 
   /* The CTX argument can be `NULL'.  In that case, `gpgme_wait' waits
      for any context to complete its operation. */
