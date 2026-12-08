@@ -939,26 +939,49 @@ struct callback
   static void call_##name (gpgme_call_t *c) { c->err = (expr); }
 
 #ifdef RUBY_GPGME_RELEASE_GVL
+static VALUE
+callback_protected (VALUE arg)
+{
+  struct callback *cb = (struct callback *)arg;
+
+  if (cb->fn)
+    cb->fn ((VALUE)cb->arg);
+  /* rb_thread_call_with_gvl handles pending interrupts when it gives
+     the GVL back, outside rb_protect, and Thread#raise would unwind
+     through libgpgme's stack from there.  Handle them here instead.
+     One can still arrive between this check and that one.  */
+  rb_thread_check_ints ();
+  return Qnil;
+}
+
 static void *
 callback_with_gvl (void *arg)
 {
   struct callback *cb = arg;
   gpgme_call_t *c = cb->call;
   int state = 0;
+  VALUE errinfo;
 
   /* After one callback fails, run no more Ruby code.  libgpgme gets
-     an error from every callback until the operation ends.  */
+     an error from every callback until the operation ends.  Interrupts
+     are still handled, or the next one would always escape.  */
   if (c->state)
-    return NULL;
-  rb_protect (cb->fn, (VALUE)cb->arg, &state);
+    cb->fn = NULL;
+  rb_protect (callback_protected, (VALUE)cb, &state);
   if (state)
     {
-      c->state = state;
-      c->errinfo = rb_errinfo ();
+      errinfo = rb_errinfo ();
       /* A throw or a thread kill leaves no exception.  Their state
          stays in errinfo until rb_jump_tag resumes them.  */
-      if (is_exception (c->errinfo))
+      if (is_exception (errinfo))
         rb_set_errinfo (Qnil);
+      /* The latest exception wins, as when an ensure clause raises, but
+         a throw or a kill is never dropped.  */
+      if (!c->state || is_exception (c->errinfo))
+        {
+          c->state = state;
+          c->errinfo = errinfo;
+        }
     }
   return NULL;
 }

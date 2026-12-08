@@ -312,6 +312,44 @@ describe "GVL release" do
     pending.release
   end
 
+  it "handles Thread#raise in a callback after another callback raised" do
+    first = Class.new(StandardError)
+    later = Class.new(StandardError)
+    keys = GPGME::Key.find(:public, KEYS.first[:sha])
+    size = 32 << 20
+    plain = GPGME::Data.new(Random.new(1).bytes(size))
+    cipher = GPGME::Data.new
+    failed = Queue.new
+    main = Thread.current
+    raiser = Thread.new do
+      failed.pop
+      main.raise(later)
+    end
+
+    GPGME::Ctx.new(always_trust: true) do |ctx|
+      fds = Dir.children("/dev/fd").size
+      # libgpgme ignores errors from the progress callback, so the
+      # operation goes on and calls it again after the first one raised.
+      # Those calls run no Ruby code, but must still take the exception
+      # from Thread#raise instead of letting it unwind through libgpgme.
+      ctx.set_progress_callback(proc do |*|
+        if failed.empty?
+          failed << true
+          raise first
+        end
+      end)
+      assert_raises(later) do
+        GPGME::gpgme_op_encrypt(ctx, keys, GPGME::ENCRYPT_ALWAYS_TRUST,
+                                plain, cipher)
+        sleep 1 # Let the raise arrive if the call ended first.
+      end
+      raiser.join
+      # The operation ran to the end and closed all its fds.
+      assert_operator GPGME::gpgme_data_seek(cipher, 0, IO::SEEK_END), :>, size
+      assert_equal fds, Dir.children("/dev/fd").size
+    end
+  end
+
   describe "an object in use" do
     # Start an encryption on another thread, and yield while its read
     # callback waits.
