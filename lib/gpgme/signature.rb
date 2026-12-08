@@ -38,6 +38,10 @@ module GPGME
     end
 
     def from
+      # The fingerprint is nil when the signature doesn't name its key,
+      # such as a CMS signature without certificates.
+      return fingerprint if fingerprint.nil?
+
       @from ||= begin
         Ctx.new do |ctx|
           if from_key = ctx.get_key(fingerprint)
@@ -50,6 +54,8 @@ module GPGME
     end
 
     def key
+      return nil if fingerprint.nil?
+
       @key ||= begin
         Ctx.new do |ctx|
           @key = ctx.get_key(fingerprint)

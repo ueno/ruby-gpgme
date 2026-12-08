@@ -320,6 +320,16 @@ static VALUE cEngineInfo,
   cImportStatus,
   cImportResult;
 
+/* Return a String for the result field STR, or nil if libgpgme left it
+   NULL.  rb_str_new2 raises ArgumentError on NULL, and fields such as a
+   signature's fingerprint are NULL when the input does not name the
+   key.  */
+static VALUE
+str_new_or_nil (const char *str)
+{
+  return str ? rb_str_new2 (str) : Qnil;
+}
+
 #if defined(GPGME_VERSION_NUMBER) && GPGME_VERSION_NUMBER >= 0x010500
 static VALUE
 rb_s_gpgme_get_dirinfo (VALUE dummy, VALUE vwhat)
@@ -1101,7 +1111,7 @@ progress_cb (void *hook, const char *what, int type, int current, int total)
   vhook_value = rb_ary_entry (vcb, 1);
 
   rb_funcall (vprogfunc, rb_intern ("call"), 5, vhook_value,
-              rb_str_new2 (what), INT2NUM(type), INT2NUM(current),
+              str_new_or_nil (what), INT2NUM(type), INT2NUM(current),
               INT2NUM(total));
 }
 
@@ -1323,7 +1333,11 @@ rb_s_gpgme_op_keylist_ext_start (VALUE dummy, VALUE vctx, VALUE vpattern,
 static VALUE
 utf8_str_new (const char *data)
 {
-    VALUE string = rb_str_new2 (data);
+    VALUE string;
+
+    if (!data)
+      return Qnil;
+    string = rb_str_new2 (data);
 #ifdef HAVE_RUBY_ENCODING_H
     /* We assume all the C strings from GPGME are in UTF-8 encoding.
        If there is any string which cannot be represented in UTF-8,
@@ -1832,7 +1846,7 @@ rb_s_gpgme_op_import_result (VALUE dummy, VALUE vctx)
     {
       VALUE vstatus =
         rb_class_new_instance (0, NULL, cImportStatus);
-      rb_iv_set (vstatus, "@fpr", rb_str_new2 (status->fpr));
+      rb_iv_set (vstatus, "@fpr", str_new_or_nil (status->fpr));
       rb_iv_set (vstatus, "@result", LONG2NUM(status->result));
       rb_iv_set (vstatus, "@status", UINT2NUM(status->status));
       rb_ary_push (vimports, vstatus);
@@ -2221,7 +2235,7 @@ edit_cb (void *hook, gpgme_status_code_t status, const char *args, int fd)
   vhook_value = rb_ary_entry (vcb, 1);
 
   rb_funcall (veditfunc, rb_intern ("call"), 4, vhook_value, INT2FIX(status),
-              rb_str_new2 (args), INT2NUM(fd));
+              args ? rb_str_new2 (args) : rb_str_new2 (""), INT2NUM(fd));
   return gpgme_err_make (GPG_ERR_SOURCE_USER_1, GPG_ERR_NO_ERROR);
 }
 
@@ -2588,7 +2602,7 @@ rb_s_gpgme_op_verify_result (VALUE dummy, VALUE vctx)
         vnotations = rb_ary_new ();
       gpgme_sig_notation_t notation;
       rb_iv_set (vsignature, "@summary", INT2FIX(signature->summary));
-      rb_iv_set (vsignature, "@fpr", rb_str_new2 (signature->fpr));
+      rb_iv_set (vsignature, "@fpr", str_new_or_nil (signature->fpr));
       rb_iv_set (vsignature, "@status", LONG2NUM(signature->status));
       rb_iv_set (vsignature, "@notations", vnotations);
       for (notation = signature->notations; notation;
@@ -2598,11 +2612,8 @@ rb_s_gpgme_op_verify_result (VALUE dummy, VALUE vctx)
           /* The docs say:
            * The name of the notation field. If this is NULL, then the member
            * value will contain a policy URL. */
-          if (notation->name == NULL)
-            rb_iv_set (vnotation, "@name", Qnil);
-          else
-            rb_iv_set (vnotation, "@name", rb_str_new2 (notation->name));
-          rb_iv_set (vnotation, "@value", rb_str_new2 (notation->value));
+          rb_iv_set (vnotation, "@name", str_new_or_nil (notation->name));
+          rb_iv_set (vnotation, "@value", str_new_or_nil (notation->value));
           rb_ary_push (vnotations, vnotation);
         }
       rb_iv_set (vsignature, "@timestamp", ULONG2NUM(signature->timestamp));
@@ -2791,7 +2802,7 @@ rb_s_gpgme_op_sign_result (VALUE dummy, VALUE vctx)
     {
       VALUE vinvalid_key =
         rb_class_new_instance (0, NULL, cInvalidKey);
-      rb_iv_set (vinvalid_key, "@fpr", rb_str_new2 (invalid_key->fpr));
+      rb_iv_set (vinvalid_key, "@fpr", str_new_or_nil (invalid_key->fpr));
       rb_iv_set (vinvalid_key, "@reason", LONG2NUM(invalid_key->reason));
       rb_ary_push (vinvalid_signers, vinvalid_key);
     }
@@ -2816,7 +2827,7 @@ rb_s_gpgme_op_sign_result (VALUE dummy, VALUE vctx)
       rb_iv_set (vnew_signature, "@timestamp",
                  LONG2NUM(new_signature->timestamp));
 #endif
-      rb_iv_set (vnew_signature, "@fpr", rb_str_new2 (new_signature->fpr));
+      rb_iv_set (vnew_signature, "@fpr", str_new_or_nil (new_signature->fpr));
       rb_ary_push (vsignatures, vnew_signature);
     }
   return vresult;
@@ -2914,7 +2925,7 @@ rb_s_gpgme_op_encrypt_result (VALUE dummy, VALUE vctx)
     {
       VALUE vinvalid_key =
         rb_class_new_instance (0, NULL, cInvalidKey);
-      rb_iv_set (vinvalid_key, "@fpr", rb_str_new2 (invalid_key->fpr));
+      rb_iv_set (vinvalid_key, "@fpr", str_new_or_nil (invalid_key->fpr));
       rb_iv_set (vinvalid_key, "@reason", LONG2NUM(invalid_key->reason));
       rb_ary_push (vinvalid_recipients, vinvalid_key);
     }
