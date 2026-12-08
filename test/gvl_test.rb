@@ -350,6 +350,40 @@ describe "GVL release" do
     end
   end
 
+  it "lets a callback use its own busy context after GC.compact" do
+    skip "GC compaction not supported" unless GC.respond_to?(:verify_compaction_references)
+    keys = GPGME::Key.find(:public, KEYS.first[:sha])
+    with_slow_gpg do |ctx|
+      result = nil
+      ctx.set_progress_callback(proc do |*|
+        next if result
+        begin
+          GPGME::gpgme_get_armor(ctx)
+          result = :ok
+        rescue ThreadError => e
+          result = e
+        end
+      end)
+      thread = Thread.new do
+        GPGME::gpgme_op_encrypt(ctx, keys, GPGME::ENCRYPT_ALWAYS_TRUST,
+                                GPGME::Data.new("x" * (4 << 20)),
+                                GPGME::Data.new)
+      end
+      # The slow gpg wrapper waits 0.5 s before gpg starts, so this
+      # compacts the heap after the call marked the context busy and
+      # before the callback runs.
+      sleep 0.2
+      begin
+        GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      rescue NotImplementedError
+        thread.join
+        skip "GC compaction not supported"
+      end
+      thread.join
+      assert_equal :ok, result
+    end
+  end
+
   describe "an object in use" do
     # Start an encryption on another thread, and yield while its read
     # callback waits.

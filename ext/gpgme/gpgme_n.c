@@ -212,11 +212,22 @@ static VALUE pending_ctxs;
 static int in_wait;
 
 /* Contexts and data objects in use by a running libgpgme call, mapped
-   to the fiber that runs it.  libgpgme does not allow two threads to
-   use one context or data object at the same time.  Most calls run
-   without the GVL, so any other fiber that touches the object raises
-   instead.  The table is only read and written with the GVL held.  */
+   to the object ID of the fiber that runs it.  libgpgme does not allow
+   two threads to use one context or data object at the same time.
+   Most calls run without the GVL, so any other fiber that touches the
+   object raises instead.  The table is only read and written with the
+   GVL held.
+
+   The table stores the object ID, which never changes or gets reused,
+   and not the fiber itself: GC.compact can move a fiber, and another
+   fiber could later take its old address.  */
 static st_table *busy_objects;
+
+static st_data_t
+current_fiber_id (void)
+{
+  return (st_data_t)NUM2ULL(rb_obj_id (rb_fiber_current ()));
+}
 
 static void
 check_not_busy (const void *ptr, const char *what)
@@ -224,7 +235,7 @@ check_not_busy (const void *ptr, const char *what)
   st_data_t owner;
 
   if (ptr && st_lookup (busy_objects, (st_data_t)ptr, &owner)
-      && (VALUE)owner != rb_fiber_current ())
+      && owner != current_fiber_id ())
     rb_raise (rb_eThreadError, "%s is in use by another thread", what);
 }
 
@@ -893,11 +904,36 @@ is_exception (VALUE obj)
     && rb_obj_is_kind_of (obj, rb_eException);
 }
 
+static VALUE
+fiber_id_body (VALUE arg)
+{
+  *(st_data_t *)arg = current_fiber_id ();
+  return Qnil;
+}
+
+/* Return the object ID of the fiber that makes the call C.  rb_obj_id
+   can allocate and raise, and C owns copies and key references.  */
+static st_data_t
+gpgme_call_fiber_id (gpgme_call_t *c)
+{
+  st_data_t fiber = 0;
+  int state;
+
+  rb_protect (fiber_id_body, (VALUE)&fiber, &state);
+  if (state)
+    {
+      gpgme_call_free (c);
+      rb_jump_tag (state);
+    }
+  return fiber;
+}
+
 /* Make the call C and return its error code.  This raises if an object
    the call uses is busy, or if a callback raised.  */
 static gpgme_error_t
 gpgme_call_run (gpgme_call_t *c)
 {
+  st_data_t fiber;
   int i;
 
   for (i = 0; i < c->nbusy; i++)
@@ -908,9 +944,9 @@ gpgme_call_run (gpgme_call_t *c)
         rb_raise (rb_eThreadError, "%s is in use by another thread",
                   c->busy[i] == c->ctx ? "GPGME::Ctx" : "GPGME::Data");
       }
+  fiber = gpgme_call_fiber_id (c);
   for (i = 0; i < c->nbusy; i++)
-    st_insert (busy_objects, (st_data_t)c->busy[i],
-               (st_data_t)rb_fiber_current ());
+    st_insert (busy_objects, (st_data_t)c->busy[i], fiber);
   c->marked = 1;
 
   rb_ensure (gpgme_call_body, (VALUE)c, gpgme_call_ensure, (VALUE)c);
