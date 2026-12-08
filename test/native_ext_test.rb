@@ -107,6 +107,43 @@ describe "GPGME native extension" do
     end
   end
 
+  describe "output arguments" do
+    it "raise when they are not an Array" do
+      # rb_ary_store on an embedded String writes through a pointer
+      # taken from its bytes.
+      out = "AAAAAAAABBBBBBBB"
+      assert_raises(TypeError) { GPGME::gpgme_data_new(out) }
+      assert_raises(TypeError) { GPGME::gpgme_data_new_from_mem(out, "x", 1) }
+      assert_raises(TypeError) { GPGME::gpgme_new(out) }
+      assert_raises(TypeError) { GPGME::gpgme_get_engine_info(out) }
+      GPGME::Ctx.new do |ctx|
+        assert_raises(TypeError) { GPGME::gpgme_get_passphrase_cb(ctx, out, []) }
+        assert_raises(TypeError) { GPGME::gpgme_get_status_cb(ctx, [], out) }
+        assert_raises(TypeError) { GPGME::gpgme_get_progress_cb(ctx, out, []) }
+        assert_raises(TypeError) do
+          GPGME::gpgme_get_key(ctx, KEYS.first[:sha], out, 0)
+        end
+        assert_raises(TypeError) { GPGME::gpgme_wait(ctx, out, 0) }
+      end
+    end
+  end
+
+  describe "callback arrays" do
+    it "are checked when Ruby code replaces or empties them" do
+      GPGME::Ctx.new do |ctx|
+        ctx.instance_variable_set(:@passphrase_cb, "AAAAAAAABBBBBBBB")
+        assert_raises(TypeError) { GPGME::gpgme_get_passphrase_cb(ctx, [], []) }
+
+        ctx.set_status_callback(proc {}, :hook)
+        ctx.instance_variable_get(:@status_cb).clear
+        func, hook = [], []
+        GPGME::gpgme_get_status_cb(ctx, func, hook)
+        assert_equal [nil], func
+        assert_equal [nil], hook
+      end
+    end
+  end
+
   describe "GC.compact" do
     it "does not move objects that libgpgme points to" do
       input = GPGME::Data.from_io(StringIO.new("Hello, compaction"))
