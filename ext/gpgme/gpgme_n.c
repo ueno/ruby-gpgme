@@ -1431,6 +1431,8 @@ rb_s_gpgme_data_read (VALUE dummy, VALUE vdh, VALUE vlength)
   VALUE vbuffer;
 
   UNWRAP_GPGME_DATA(vdh, dh);
+  /* rb_str_buf_new makes a small string for a negative length, and
+     libgpgme would get it as a huge size.  */
   if (length < 0)
     rb_raise (rb_eArgError, "negative length");
 
