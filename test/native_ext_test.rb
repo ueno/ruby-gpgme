@@ -1,6 +1,7 @@
 # -*- encoding: utf-8 -*-
 require 'test_helper'
 require 'stringio'
+require 'tmpdir'
 
 # Regression tests for memory-safety bugs in ext/gpgme/gpgme_n.c.
 describe "GPGME native extension" do
@@ -140,6 +141,22 @@ describe "GPGME native extension" do
         GPGME::gpgme_get_status_cb(ctx, func, hook)
         assert_equal [nil], func
         assert_equal [nil], hook
+      end
+    end
+  end
+
+  describe "results with NULL fields" do
+    it "keep the error when signing without a secret key" do
+      # The invalid signer has no fingerprint, and building its String
+      # used to raise ArgumentError instead of UnusableSecretKey.
+      Dir.mktmpdir do |home|
+        GPGME::Ctx.new(pinentry_mode: GPGME::PINENTRY_MODE_LOOPBACK) do |ctx|
+          ctx.set_engine_info(GPGME::PROTOCOL_OpenPGP, nil, home)
+          assert_raises(GPGME::Error::UnusableSecretKey) do
+            ctx.sign(GPGME::Data.new("hi"))
+          end
+          assert_equal [nil], ctx.sign_result.invalid_signers.map(&:fpr)
+        end
       end
     end
   end
