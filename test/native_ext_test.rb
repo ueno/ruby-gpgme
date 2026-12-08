@@ -254,6 +254,54 @@ describe "GPGME native extension" do
     end
   end
 
+  describe "contexts with a pending operation" do
+    it "can be released before the operation finishes" do
+      ctx = GPGME::Ctx.new
+      err = GPGME::gpgme_op_export_start(ctx, KEYS.first[:sha], 0,
+                                         GPGME::Data.new)
+      assert_nil GPGME::error_to_exception(err)
+      ctx.release
+
+      # libgpgme's global event loop must no longer list the context.
+      other = GPGME::Ctx.new
+      3.times { assert_nil GPGME::gpgme_wait(other, [], 0) }
+      other.release
+    end
+
+    it "can be released after the operation finishes" do
+      ctx = GPGME::Ctx.new
+      err = GPGME::gpgme_op_export_start(ctx, KEYS.first[:sha], 0,
+                                         GPGME::Data.new)
+      assert_nil GPGME::error_to_exception(err)
+      # Run the operation to the end without collecting it.
+      other = GPGME::Ctx.new
+      20.times { GPGME::gpgme_wait(other, [], 0); sleep 0.05 }
+      ctx.release
+
+      3.times { assert_nil GPGME::gpgme_wait(other, [], 0) }
+      other.release
+    end
+
+    it "are not freed by GC until gpgme_wait returns them" do
+      refs = ObjectSpace::WeakMap.new
+      key = Object.new
+      -> do
+        ctx = GPGME::Ctx.new
+        err = GPGME::gpgme_op_export_start(ctx, KEYS.first[:sha], 0,
+                                           GPGME::Data.new)
+        assert_nil GPGME::error_to_exception(err)
+        refs[key] = ctx
+      end.call
+      GC.start(full_mark: true, immediate_sweep: true)
+
+      ctx = refs[key]
+      refute_nil ctx
+      status = []
+      assert_same ctx, GPGME::gpgme_wait(ctx, status, 1)
+      ctx.release
+    end
+  end
+
   describe :gpgme_wait do
     it "returns the existing Ctx object when waiting on any context" do
       # libgpgme's gpgme_wait(NULL, ...) dereferences NULL if any fd is

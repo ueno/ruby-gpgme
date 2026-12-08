@@ -128,6 +128,15 @@ owner_ref_set (void *owner, long slot, VALUE obj)
 }
 
 static void
+owner_ref_clear (void *owner, long slot)
+{
+  st_data_t refs;
+
+  if (st_lookup (owner_refs, (st_data_t)owner, &refs))
+    rb_ary_store ((VALUE)refs, slot, Qnil);
+}
+
+static void
 owner_refs_mark (void *owner)
 {
   st_data_t refs;
@@ -162,15 +171,129 @@ static st_table *ctx_objects;
 struct ctx_entry
 {
   VALUE object;                 /* The GPGME::Ctx object.  */
+  long pending;                 /* Times the context is in libgpgme's
+                                   global lists, see pending_ctxs.  */
 };
 
-static void
-owner_ref_clear (void *owner, long slot)
-{
-  st_data_t refs;
+/* Contexts that libgpgme's global event loop still lists, mapped from
+   the address of each context to its GPGME::Ctx object.
 
-  if (st_lookup (owner_refs, (st_data_t)owner, &refs))
-    rb_ary_store ((VALUE)refs, slot, Qnil);
+   A started asynchronous operation puts its context on a global list,
+   and only gpgme_wait takes it off again, when it returns the context.
+   gpgme_release doesn't, so a context freed earlier stays on the list,
+   and the next gpgme_wait uses the freed memory.  This hash keeps the
+   objects alive until gpgme_wait returns them, and gpgme_release first
+   cancels and collects their operations.  */
+static VALUE pending_ctxs;
+
+/* Nonzero while libgpgme's gpgme_wait runs.  It can run Ruby callbacks,
+   which must not collect another operation from inside the loop.  */
+static int in_wait;
+
+static struct ctx_entry *
+ctx_entry_lookup (gpgme_ctx_t ctx)
+{
+  st_data_t value;
+
+  if (st_lookup (ctx_objects, (st_data_t)ctx, &value))
+    return (struct ctx_entry *)value;
+  return NULL;
+}
+
+/* Record that libgpgme accepted an asynchronous operation on CTX.  It
+   keeps using the Ruby objects in VARGS until the operation is done.  */
+static void
+op_started (gpgme_ctx_t ctx, VALUE vctx, VALUE vargs)
+{
+  struct ctx_entry *entry = ctx_entry_lookup (ctx);
+
+  rb_hash_aset (pending_ctxs, ULL2NUM((uintptr_t)ctx), vctx);
+  entry->pending++;
+  owner_ref_set (ctx, CTX_REF_OP_ARGS, vargs);
+}
+
+/* Record that gpgme_wait returned CTX, which takes it off the done
+   list.  */
+static void
+op_collected (gpgme_ctx_t ctx)
+{
+  struct ctx_entry *entry = ctx_entry_lookup (ctx);
+
+  if (entry && entry->pending > 0 && --entry->pending == 0)
+    {
+      /* The operation is done, so libgpgme no longer uses its data. */
+      owner_ref_clear (ctx, CTX_REF_OP_ARGS);
+      rb_hash_delete (pending_ctxs, ULL2NUM((uintptr_t)ctx));
+    }
+}
+
+struct wait_args
+{
+  gpgme_ctx_t ctx;
+  gpgme_error_t *status;
+  int hang;
+  gpgme_ctx_t ret;
+};
+
+static VALUE
+wait_body (VALUE arg)
+{
+  struct wait_args *args = (struct wait_args *)arg;
+
+  in_wait++;
+  args->ret = gpgme_wait (args->ctx, args->status, args->hang);
+  return Qnil;
+}
+
+static VALUE
+wait_ensure (VALUE arg)
+{
+  in_wait--;
+  return Qnil;
+}
+
+/* Call gpgme_wait.  A Ruby callback can raise out of it.  The caller
+   must call op_collected on the context it returns.  */
+static gpgme_ctx_t
+wait_call (gpgme_ctx_t ctx, gpgme_error_t *status, int hang)
+{
+  struct wait_args args;
+
+  args.ctx = ctx;
+  args.status = status;
+  args.hang = hang;
+  args.ret = NULL;
+  rb_ensure (wait_body, (VALUE)&args, wait_ensure, Qnil);
+  return args.ret;
+}
+
+/* Take CTX off libgpgme's global lists before it is freed.  A finished
+   operation is collected, and a running one is canceled first.  */
+static void
+ctx_collect_pending (gpgme_ctx_t ctx)
+{
+  struct ctx_entry *entry = ctx_entry_lookup (ctx);
+  gpgme_error_t status;
+
+  if (!entry || entry->pending == 0)
+    return;
+  if (in_wait)
+    rb_raise (rb_eRuntimeError,
+              "can't release a ctx with a pending operation in gpgme_wait");
+  while (entry->pending > 0)
+    {
+      /* gpgme_cancel moves a running operation to the done list.  It
+         must not be called on one that is already there, so look there
+         first.  */
+      if (wait_call (ctx, &status, 0) != ctx)
+        {
+          gpgme_cancel (ctx);
+          if (wait_call (ctx, &status, 0) != ctx)
+            rb_raise (rb_eRuntimeError,
+                      "can't collect the pending operation of a ctx");
+        }
+      op_collected (ctx);
+    }
 }
 
 /* TypedData type definitions for Ruby 3.x compatibility */
@@ -786,6 +909,7 @@ rb_s_gpgme_new (VALUE dummy, VALUE rctx)
     }
   RTYPEDDATA_DATA(vctx) = ctx;
   args.entry->object = vctx;
+  args.entry->pending = 0;
 
   /* st_insert raises NoMemoryError if it can't grow the table.  The
      wrapper already owns the context and frees it, but the entry is
@@ -809,6 +933,7 @@ rb_s_gpgme_release (VALUE dummy, VALUE vctx)
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  ctx_collect_pending (ctx);
   gpgme_ctx_free (ctx);
   RTYPEDDATA_DATA(vctx) = NULL;
   return Qnil;
@@ -1586,10 +1711,8 @@ rb_s_gpgme_op_genkey_start (VALUE dummy, VALUE vctx, VALUE vparms,
     UNWRAP_GPGME_DATA(vseckey, seckey);
 
   err = gpgme_op_genkey_start (ctx, StringValueCStr(vparms), pubkey, seckey);
-  /* libgpgme uses the data objects until the operation completes. */
   if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (2, vpubkey, vseckey));
+    op_started (ctx, vctx, rb_ary_new_from_args (2, vpubkey, vseckey));
   return LONG2NUM(err);
 }
 
@@ -1630,10 +1753,8 @@ rb_s_gpgme_op_export_start (VALUE dummy, VALUE vctx, VALUE vpattern,
 
   err = gpgme_op_export_start (ctx, StringValueCStr(vpattern),
                                NUM2UINT(vmode), keydata);
-  /* libgpgme uses the data objects until the operation completes. */
   if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (1, vkeydata));
+    op_started (ctx, vctx, rb_ary_new_from_args (1, vkeydata));
   return LONG2NUM(err);
 }
 
@@ -1686,11 +1807,9 @@ rb_s_gpgme_op_export_ext_start (VALUE dummy, VALUE vctx, VALUE vpattern,
   pattern = cstr_array_new (vstrs);
 
   err = gpgme_op_export_ext_start (ctx, pattern, mode, keydata);
-  /* libgpgme uses the data objects until the operation completes. */
-  if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (1, vkeydata));
   xfree (pattern);
+  if (!err)
+    op_started (ctx, vctx, rb_ary_new_from_args (1, vkeydata));
   RB_GC_GUARD(vstrs);
   return LONG2NUM(err);
 }
@@ -1744,11 +1863,9 @@ rb_s_gpgme_op_export_keys_start (VALUE dummy, VALUE vctx, VALUE vkeys,
   keys = key_array_new (vkeys);
 
   err = gpgme_op_export_keys_start (ctx, keys, mode, keydata);
-  /* libgpgme uses the data objects until the operation completes. */
-  if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (1, vkeydata));
   xfree (keys);
+  if (!err)
+    op_started (ctx, vctx, rb_ary_new_from_args (1, vkeydata));
   return LONG2NUM(err);
 }
 #endif        /*HAVE_GPGME_OP_EXPORT_KEYS*/
@@ -1786,10 +1903,8 @@ rb_s_gpgme_op_import_start (VALUE dummy, VALUE vctx, VALUE vkeydata)
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
   err = gpgme_op_import_start (ctx, keydata);
-  /* libgpgme uses the data objects until the operation completes. */
   if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (1, vkeydata));
+    op_started (ctx, vctx, rb_ary_new_from_args (1, vkeydata));
   return LONG2NUM(err);
 }
 
@@ -1831,6 +1946,8 @@ rb_s_gpgme_op_import_keys_start (VALUE dummy, VALUE vctx, VALUE vkeys)
 
   err = gpgme_op_import_keys_start (ctx, keys);
   xfree (keys);
+  if (!err)
+    op_started (ctx, vctx, Qnil);
   return LONG2NUM(err);
 }
 #endif        /*HAVE_GPGME_OP_EXPORT_KEYS*/
@@ -1935,6 +2052,8 @@ rb_s_gpgme_op_delete_start (VALUE dummy, VALUE vctx, VALUE vkey,
   UNWRAP_GPGME_KEY(vkey, key);
 
   err = gpgme_op_delete_start (ctx, key, NUM2INT(vallow_secret));
+  if (!err)
+    op_started (ctx, vctx, Qnil);
   return LONG2NUM(err);
 }
 
@@ -2174,8 +2293,7 @@ rb_s_gpgme_op_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   err = gpgme_op_interact_start (ctx, key, 0, edit_cb_shim, (void *)vcb, out);
   if (!err)
     {
-      /* libgpgme uses the data objects until the operation completes. */
-      owner_ref_set (ctx, CTX_REF_OP_ARGS, rb_ary_new_from_args (1, vout));
+      op_started (ctx, vctx, rb_ary_new_from_args (1, vout));
       owner_ref_set (ctx, CTX_REF_EDIT_CB, vcb);
     }
   return LONG2NUM(err);
@@ -2241,8 +2359,7 @@ rb_s_gpgme_op_card_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   err = gpgme_op_interact_start (ctx, key, GPGME_INTERACT_CARD, edit_cb_shim, (void *)vcb, out);
   if (!err)
     {
-      /* libgpgme uses the data objects until the operation completes. */
-      owner_ref_set (ctx, CTX_REF_OP_ARGS, rb_ary_new_from_args (1, vout));
+      op_started (ctx, vctx, rb_ary_new_from_args (1, vout));
       owner_ref_set (ctx, CTX_REF_EDIT_CB, vcb);
     }
   return LONG2NUM(err);
@@ -2323,8 +2440,7 @@ rb_s_gpgme_op_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   err = gpgme_op_edit_start (ctx, key, edit_cb, (void *)vcb, out);
   if (!err)
     {
-      /* libgpgme uses the data objects until the operation completes. */
-      owner_ref_set (ctx, CTX_REF_OP_ARGS, rb_ary_new_from_args (1, vout));
+      op_started (ctx, vctx, rb_ary_new_from_args (1, vout));
       owner_ref_set (ctx, CTX_REF_EDIT_CB, vcb);
     }
   return LONG2NUM(err);
@@ -2388,8 +2504,7 @@ rb_s_gpgme_op_card_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   err = gpgme_op_card_edit_start (ctx, key, edit_cb, (void *)vcb, out);
   if (!err)
     {
-      /* libgpgme uses the data objects until the operation completes. */
-      owner_ref_set (ctx, CTX_REF_OP_ARGS, rb_ary_new_from_args (1, vout));
+      op_started (ctx, vctx, rb_ary_new_from_args (1, vout));
       owner_ref_set (ctx, CTX_REF_EDIT_CB, vcb);
     }
   return LONG2NUM(err);
@@ -2504,10 +2619,8 @@ rb_s_gpgme_op_decrypt_start (VALUE dummy, VALUE vctx, VALUE vcipher,
   UNWRAP_GPGME_DATA(vplain, plain);
 
   err = gpgme_op_decrypt_start (ctx, cipher, plain);
-  /* libgpgme uses the data objects until the operation completes. */
   if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (2, vcipher, vplain));
+    op_started (ctx, vctx, rb_ary_new_from_args (2, vcipher, vplain));
   return LONG2NUM(err);
 }
 
@@ -2596,10 +2709,9 @@ rb_s_gpgme_op_verify_start (VALUE dummy, VALUE vctx, VALUE vsig,
     UNWRAP_GPGME_DATA(vplain, plain);
 
   err = gpgme_op_verify_start (ctx, sig, signed_text, plain);
-  /* libgpgme uses the data objects until the operation completes. */
   if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (3, vsig, vsigned_text, vplain));
+    op_started (ctx, vctx,
+                rb_ary_new_from_args (3, vsig, vsigned_text, vplain));
   return LONG2NUM(err);
 }
 
@@ -2703,10 +2815,8 @@ rb_s_gpgme_op_decrypt_verify_start (VALUE dummy, VALUE vctx, VALUE vcipher,
   UNWRAP_GPGME_DATA(vplain, plain);
 
   err = gpgme_op_decrypt_verify_start (ctx, cipher, plain);
-  /* libgpgme uses the data objects until the operation completes. */
   if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (2, vcipher, vplain));
+    op_started (ctx, vctx, rb_ary_new_from_args (2, vcipher, vplain));
   return LONG2NUM(err);
 }
 
@@ -2796,10 +2906,8 @@ rb_s_gpgme_op_sign_start (VALUE dummy, VALUE vctx, VALUE vplain, VALUE vsig,
   UNWRAP_GPGME_DATA(vsig, sig);
 
   err = gpgme_op_sign_start (ctx, plain, sig, NUM2INT(vmode));
-  /* libgpgme uses the data objects until the operation completes. */
   if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (2, vplain, vsig));
+    op_started (ctx, vctx, rb_ary_new_from_args (2, vplain, vsig));
   return LONG2NUM(err);
 }
 
@@ -2918,10 +3026,8 @@ rb_s_gpgme_op_encrypt_start (VALUE dummy, VALUE vctx, VALUE vrecp,
 
   err = gpgme_op_encrypt_start (ctx, recp, flags, plain, cipher);
   xfree (recp);
-  /* libgpgme uses the data objects until the operation completes. */
   if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (2, vplain, vcipher));
+    op_started (ctx, vctx, rb_ary_new_from_args (2, vplain, vcipher));
   return LONG2NUM(err);
 }
 
@@ -3017,10 +3123,8 @@ rb_s_gpgme_op_encrypt_sign_start (VALUE dummy, VALUE vctx, VALUE vrecp,
 
   err = gpgme_op_encrypt_sign_start (ctx, recp, flags, plain, cipher);
   xfree (recp);
-  /* libgpgme uses the data objects until the operation completes. */
   if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (2, vplain, vcipher));
+    op_started (ctx, vctx, rb_ary_new_from_args (2, vplain, vcipher));
   return LONG2NUM(err);
 }
 
@@ -3041,22 +3145,23 @@ rb_s_gpgme_wait (VALUE dummy, VALUE vctx, VALUE rstatus, VALUE vhang)
         rb_raise (rb_eArgError, "released ctx");
     }
 
-  ret = gpgme_wait (ctx, &status, NUM2INT(vhang));
+  ret = wait_call (ctx, &status, NUM2INT(vhang));
   if (ret)
     {
-      rb_ary_store (rstatus, 0, INT2NUM(status));
-      /* The operation is done, so libgpgme no longer uses its data. */
-      owner_ref_clear (ret, CTX_REF_OP_ARGS);
       if (ret != ctx)
         {
-          st_data_t value;
+          struct ctx_entry *entry = ctx_entry_lookup (ret);
 
           /* Return the object that already owns RET.  Wrapping it again
-             would make two objects free the same context.  */
-          if (!st_lookup (ctx_objects, (st_data_t)ret, &value))
+             would make two objects free the same context.  pending_ctxs
+             keeps it alive, so take it before op_collected drops it.  */
+          if (!entry)
             rb_raise (rb_eRuntimeError, "gpgme_wait returned an unknown ctx");
-          vctx = ((struct ctx_entry *)value)->object;
+          vctx = entry->object;
         }
+      op_collected (ret);
+      rb_ary_store (rstatus, 0, INT2NUM(status));
+      RB_GC_GUARD(vctx);
       return vctx;
     }
   return Qnil;
@@ -3096,12 +3201,11 @@ rb_s_gpgme_op_spawn_start (VALUE dummy, VALUE vctx, VALUE vfile,
 
   err = gpgme_op_spawn_start (ctx, file, argv, datain, dataout, dataerr,
                               flags);
-  /* libgpgme uses the data objects until the operation completes. */
-  if (!err)
-    owner_ref_set (ctx, CTX_REF_OP_ARGS,
-                   rb_ary_new_from_args (3, vdatain, vdataout, vdataerr));
   if (argv)
     xfree (argv);
+  if (!err)
+    op_started (ctx, vctx,
+                rb_ary_new_from_args (3, vdatain, vdataout, vdataerr));
   RB_GC_GUARD(vstrs);
   RB_GC_GUARD(vfile);
   return LONG2NUM(err);
@@ -3208,6 +3312,9 @@ Init_gpgme_n (void)
 
   owner_refs = st_init_numtable ();
   ctx_objects = st_init_numtable ();
+  pending_ctxs = rb_hash_new ();
+  rb_obj_hide (pending_ctxs);
+  rb_gc_register_address (&pending_ctxs);
 
 #if defined(GPGME_VERSION_NUMBER) && GPGME_VERSION_NUMBER >= 0x010500
   rb_define_module_function (mGPGME, "gpgme_get_dirinfo",
