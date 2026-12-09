@@ -324,6 +324,37 @@ describe "GPGME native extension" do
       other.release
     end
 
+    it "refuse other operations until gpgme_wait returns them" do
+      ctx = GPGME::Ctx.new
+      err = GPGME::gpgme_op_export_start(ctx, KEYS.first[:sha], 0,
+                                         GPGME::Data.new)
+      assert_nil GPGME::error_to_exception(err)
+
+      # A synchronous or keylist operation would move the engine to the
+      # private event loop, and gpgme_wait in release would then loop
+      # forever.  A second asynchronous one is refused too.
+      [
+        -> { GPGME::gpgme_op_export(ctx, KEYS.first[:sha], 0, GPGME::Data.new) },
+        -> { GPGME::gpgme_op_keylist_start(ctx, nil, 0) },
+        -> { GPGME::gpgme_op_export_start(ctx, KEYS.first[:sha], 0,
+                                          GPGME::Data.new) },
+      ].each do |op|
+        # GPG_ERR_INV_STATE, which GPGME doesn't define as a constant.
+        assert_equal 156, GPGME::gpgme_err_code(op.call)
+      end
+      ctx.release
+
+      # Once gpgme_wait returns the context, it can start another one.
+      ctx = GPGME::Ctx.new
+      err = GPGME::gpgme_op_export_start(ctx, KEYS.first[:sha], 0,
+                                         GPGME::Data.new)
+      assert_nil GPGME::error_to_exception(err)
+      assert_same ctx, GPGME::gpgme_wait(ctx, [], 1)
+      err = GPGME::gpgme_op_export(ctx, KEYS.first[:sha], 0, GPGME::Data.new)
+      assert_nil GPGME::error_to_exception(err)
+      ctx.release
+    end
+
     it "can be released while a callback would raise" do
       reset = Class.new(StandardError)
       calls = 0

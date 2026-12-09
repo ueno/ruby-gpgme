@@ -319,6 +319,23 @@ op_collected (gpgme_ctx_t ctx)
     }
 }
 
+/* Return an error from an operation wrapper if CTX still has an
+   asynchronous operation that gpgme_wait hasn't returned.  Starting a
+   new operation resets the engine but leaves the context on libgpgme's
+   global list.  A synchronous, keylist or trustlist operation also
+   moves the engine to the private event loop.  Then the global loop
+   can never mark the old operation done, and the next gpgme_wait,
+   including the one in gpgme_release, loops forever.  Call it right
+   after UNWRAP_GPGME_CTX, before anything is allocated.  */
+#define CHECK_NO_PENDING_OP(ctx)                                     \
+  do                                                                 \
+    {                                                                \
+      struct ctx_entry *pending_entry_ = ctx_entry_lookup (ctx);     \
+      if (pending_entry_ && pending_entry_->pending > 0)             \
+        return LONG2NUM(gpgme_error (GPG_ERR_INV_STATE));            \
+    }                                                                \
+  while (0)
+
 struct wait_args
 {
   gpgme_ctx_t ctx;
@@ -1626,6 +1643,7 @@ rb_s_gpgme_op_keylist_start (VALUE dummy, VALUE vctx, VALUE vpattern,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
 
   err = gpgme_op_keylist_start (ctx, NIL_P(vpattern) ? NULL :
                                 StringValueCStr(vpattern),
@@ -1653,6 +1671,7 @@ rb_s_gpgme_op_keylist_ext_start (VALUE dummy, VALUE vctx, VALUE vpattern,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
 
   if (!NIL_P(vpattern))
     pattern = cstr_array_new (vstrs);
@@ -1872,6 +1891,7 @@ rb_s_gpgme_op_genkey (VALUE dummy, VALUE vctx, VALUE vparms, VALUE vpubkey,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   if (!NIL_P(vpubkey))
     UNWRAP_GPGME_DATA(vpubkey, pubkey);
   if (!NIL_P(vseckey))
@@ -1897,6 +1917,7 @@ rb_s_gpgme_op_genkey_start (VALUE dummy, VALUE vctx, VALUE vparms,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   if (!NIL_P(vpubkey))
     UNWRAP_GPGME_DATA(vpubkey, pubkey);
   if (!NIL_P(vseckey))
@@ -1927,6 +1948,7 @@ rb_s_gpgme_op_export (VALUE dummy, VALUE vctx, VALUE vpattern, VALUE vmode,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
   err = gpgme_op_export (ctx, StringValueCStr(vpattern), mode, keydata);
@@ -1951,6 +1973,7 @@ rb_s_gpgme_op_export_start (VALUE dummy, VALUE vctx, VALUE vpattern,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
   pattern = StringValueCStr(vpattern);
@@ -1980,6 +2003,7 @@ rb_s_gpgme_op_export_ext (VALUE dummy, VALUE vctx, VALUE vpattern, VALUE vmode,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vkeydata, keydata);
   pattern = cstr_array_new (vstrs);
 
@@ -2008,6 +2032,7 @@ rb_s_gpgme_op_export_ext_start (VALUE dummy, VALUE vctx, VALUE vpattern,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vkeydata, keydata);
   vargs = rb_ary_new_from_args (1, vkeydata);
   op_prepare (ctx, vctx);
@@ -2039,6 +2064,7 @@ rb_s_gpgme_op_export_keys (VALUE dummy, VALUE vctx, VALUE vkeys,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
 
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
@@ -2066,6 +2092,7 @@ rb_s_gpgme_op_export_keys_start (VALUE dummy, VALUE vctx, VALUE vkeys,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
 
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
@@ -2093,6 +2120,7 @@ rb_s_gpgme_op_import (VALUE dummy, VALUE vctx, VALUE vkeydata)
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
   err = gpgme_op_import (ctx, keydata);
@@ -2112,6 +2140,7 @@ rb_s_gpgme_op_import_start (VALUE dummy, VALUE vctx, VALUE vkeydata)
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
   vargs = rb_ary_new_from_args (1, vkeydata);
@@ -2134,6 +2163,7 @@ rb_s_gpgme_op_import_keys (VALUE dummy, VALUE vctx, VALUE vkeys)
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
 
   keys = key_array_new (vkeys);
 
@@ -2154,6 +2184,7 @@ rb_s_gpgme_op_import_keys_start (VALUE dummy, VALUE vctx, VALUE vkeys)
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
 
   keys = key_array_new (vkeys);
   /* Only NoMemoryError can leak KEYS from here.  */
@@ -2225,6 +2256,7 @@ rb_s_gpgme_op_delete (VALUE dummy, VALUE vctx, VALUE vkey, VALUE vallow_secret)
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_KEY(vkey, key);
 
   err = gpgme_op_delete (ctx, key, arg);
@@ -2247,6 +2279,7 @@ rb_s_gpgme_op_delete_ext (VALUE dummy, VALUE vctx, VALUE vkey, VALUE vflags)
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_KEY(vkey, key);
 
   err = gpgme_op_delete_ext (ctx, key, arg);
@@ -2269,6 +2302,7 @@ rb_s_gpgme_op_delete_start (VALUE dummy, VALUE vctx, VALUE vkey,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_KEY(vkey, key);
 
   op_prepare (ctx, vctx);
@@ -2471,6 +2505,7 @@ rb_s_gpgme_op_edit (VALUE dummy, VALUE vctx, VALUE vkey,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_KEY(vkey, key);
   if (!NIL_P(vout))
     UNWRAP_GPGME_DATA(vout, out);
@@ -2503,6 +2538,7 @@ rb_s_gpgme_op_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_KEY(vkey, key);
   if (!NIL_P(vout))
     UNWRAP_GPGME_DATA(vout, out);
@@ -2536,6 +2572,7 @@ rb_s_gpgme_op_card_edit (VALUE dummy, VALUE vctx, VALUE vkey,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_KEY(vkey, key);
   if (!NIL_P(vout))
     UNWRAP_GPGME_DATA(vout, out);
@@ -2568,6 +2605,7 @@ rb_s_gpgme_op_card_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_KEY(vkey, key);
   if (!NIL_P(vout))
     UNWRAP_GPGME_DATA(vout, out);
@@ -2620,6 +2658,7 @@ rb_s_gpgme_op_edit (VALUE dummy, VALUE vctx, VALUE vkey,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_KEY(vkey, key);
   if (!NIL_P(vout))
     UNWRAP_GPGME_DATA(vout, out);
@@ -2651,6 +2690,7 @@ rb_s_gpgme_op_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_KEY(vkey, key);
   if (!NIL_P(vout))
     UNWRAP_GPGME_DATA(vout, out);
@@ -2683,6 +2723,7 @@ rb_s_gpgme_op_card_edit (VALUE dummy, VALUE vctx, VALUE vkey,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_KEY(vkey, key);
   if (!NIL_P(vout))
     UNWRAP_GPGME_DATA(vout, out);
@@ -2714,6 +2755,7 @@ rb_s_gpgme_op_card_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_KEY(vkey, key);
   if (!NIL_P(vout))
     UNWRAP_GPGME_DATA(vout, out);
@@ -2748,6 +2790,7 @@ rb_s_gpgme_op_trustlist_start (VALUE dummy, VALUE vctx, VALUE vpattern,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   err = gpgme_op_trustlist_start (ctx, StringValueCStr(vpattern), max_level);
   return LONG2NUM(err);
 }
@@ -2813,6 +2856,7 @@ rb_s_gpgme_op_decrypt (VALUE dummy, VALUE vctx, VALUE vcipher, VALUE vplain)
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vcipher, cipher);
   UNWRAP_GPGME_DATA(vplain, plain);
 
@@ -2839,6 +2883,7 @@ rb_s_gpgme_op_decrypt_start (VALUE dummy, VALUE vctx, VALUE vcipher,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vcipher, cipher);
   UNWRAP_GPGME_DATA(vplain, plain);
 
@@ -2898,6 +2943,7 @@ rb_s_gpgme_op_verify (VALUE dummy, VALUE vctx, VALUE vsig, VALUE vsigned_text,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vsig, sig);
   if (!NIL_P(vsigned_text))
     UNWRAP_GPGME_DATA(vsigned_text, signed_text);
@@ -2928,6 +2974,7 @@ rb_s_gpgme_op_verify_start (VALUE dummy, VALUE vctx, VALUE vsig,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vsig, sig);
   if (!NIL_P(vsigned_text))
     UNWRAP_GPGME_DATA(vsigned_text, signed_text);
@@ -3012,6 +3059,7 @@ rb_s_gpgme_op_decrypt_verify (VALUE dummy, VALUE vctx, VALUE vcipher,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vcipher, cipher);
   UNWRAP_GPGME_DATA(vplain, plain);
 
@@ -3038,6 +3086,7 @@ rb_s_gpgme_op_decrypt_verify_start (VALUE dummy, VALUE vctx, VALUE vcipher,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vcipher, cipher);
   UNWRAP_GPGME_DATA(vplain, plain);
 
@@ -3108,6 +3157,7 @@ rb_s_gpgme_op_sign (VALUE dummy, VALUE vctx, VALUE vplain, VALUE vsig,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vsig, sig);
 
@@ -3136,6 +3186,7 @@ rb_s_gpgme_op_sign_start (VALUE dummy, VALUE vctx, VALUE vplain, VALUE vsig,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vsig, sig);
 
@@ -3218,6 +3269,7 @@ rb_s_gpgme_op_encrypt (VALUE dummy, VALUE vctx, VALUE vrecp, VALUE vflags,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
   /* If RECP is `NULL', symmetric rather than public key encryption is
@@ -3253,6 +3305,7 @@ rb_s_gpgme_op_encrypt_start (VALUE dummy, VALUE vctx, VALUE vrecp,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
   /* If RECP is `NULL', symmetric rather than public key encryption is
@@ -3318,6 +3371,7 @@ rb_s_gpgme_op_encrypt_sign (VALUE dummy, VALUE vctx, VALUE vrecp, VALUE vflags,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
   /* If RECP is `NULL', symmetric rather than public key encryption is
@@ -3353,6 +3407,7 @@ rb_s_gpgme_op_encrypt_sign_start (VALUE dummy, VALUE vctx, VALUE vrecp,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
   /* If RECP is `NULL', symmetric rather than public key encryption is
@@ -3436,6 +3491,7 @@ rb_s_gpgme_op_spawn_start (VALUE dummy, VALUE vctx, VALUE vfile,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
 
   UNWRAP_GPGME_DATA(vdatain, datain);
   UNWRAP_GPGME_DATA(vdataout, dataout);
@@ -3482,6 +3538,7 @@ rb_s_gpgme_op_spawn (VALUE dummy, VALUE vctx, VALUE vfile,
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
 
   UNWRAP_GPGME_DATA(vdatain, datain);
   UNWRAP_GPGME_DATA(vdataout, dataout);
@@ -3518,6 +3575,7 @@ rb_s_gpgme_op_random_bytes (VALUE dummy, VALUE vctx, VALUE vsize, VALUE vmode)
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
 
   buffer = ALLOC_N(char, size);
 
@@ -3545,6 +3603,7 @@ rb_s_gpgme_op_random_value (VALUE dummy, VALUE vctx, VALUE vlimit)
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  CHECK_NO_PENDING_OP(ctx);
   err = gpgme_op_random_value (ctx, limit, &result);
   if (gpgme_err_code(err) == GPG_ERR_NO_ERROR)
     return SIZET2NUM(result);
