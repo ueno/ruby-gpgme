@@ -101,6 +101,31 @@ describe "GVL release" do
     end
   end
 
+  it "keeps the GVL while an asynchronous operation is pending" do
+    # gpgme_wait does the I/O of every pending operation with the GVL
+    # held, and their objects aren't marked busy, so no call may run
+    # without the GVL until gpgme_wait has returned them.
+    pending = GPGME::Ctx.new
+    err = GPGME::gpgme_op_export_start(pending, KEYS.first[:sha], 0,
+                                       GPGME::Data.new)
+    assert_nil GPGME::error_to_exception(err)
+    with_slow_gpg do |ctx|
+      ticks = ticks_during do
+        ctx.import_keys(GPGME::Data.new(KEYS.first[:public]))
+      end
+      assert_operator ticks, :<, 20
+    end
+
+    assert_same pending, GPGME::gpgme_wait(pending, [], 1)
+    pending.release
+    with_slow_gpg do |ctx|
+      ticks = ticks_during do
+        ctx.import_keys(GPGME::Data.new(KEYS.first[:public]))
+      end
+      assert_operator ticks, :>=, 20
+    end
+  end
+
   it "runs operations from many threads at once" do
     thread_safe = GPGME.thread_safe?
     GPGME.thread_safe = false

@@ -207,6 +207,15 @@ struct ctx_entry
    cancels and collects their operations.  */
 static VALUE pending_ctxs;
 
+/* Asynchronous operations started and not yet returned by gpgme_wait,
+   the sum of the pending counts in ctx_objects.  gpgme_wait does the
+   I/O of every one of them while it holds the GVL, and their contexts
+   and data objects aren't marked busy meanwhile.  So while any is
+   pending, every call keeps the GVL, as before calls released it, or
+   one could use those objects at the same time.  The count only
+   changes with the GVL held.  */
+static long async_ops;
+
 /* Nonzero while libgpgme's gpgme_wait runs.  It can run Ruby callbacks,
    which must not collect another operation from inside the loop.  */
 static int in_wait;
@@ -338,6 +347,7 @@ op_finish (gpgme_ctx_t ctx, gpgme_error_t err, VALUE vargs, VALUE vedit_cb)
       return;
     }
   entry->pending++;
+  async_ops++;
   owner_ref_set (ctx, CTX_REF_OP_ARGS, vargs);
   if (vedit_cb != Qundef)
     owner_ref_set (ctx, CTX_REF_EDIT_CB, vedit_cb);
@@ -350,6 +360,8 @@ op_collected (gpgme_ctx_t ctx)
 {
   struct ctx_entry *entry = ctx_entry_lookup (ctx);
 
+  if (entry && entry->pending > 0)
+    async_ops--;
   if (entry && entry->pending > 0 && --entry->pending == 0)
     {
       /* The operation is done, so libgpgme no longer uses its data. */
@@ -886,9 +898,15 @@ gpgme_call_body (VALUE arg)
   gpgme_call_t *c = (gpgme_call_t *)arg;
 
 #ifdef RUBY_GPGME_RELEASE_GVL
-  /* This handles pending interrupts before and after the call, and
-     either can raise.  */
-  rb_thread_call_without_gvl (gpgme_call_nogvl, c, NULL, NULL);
+  if (async_ops == 0)
+    /* This handles pending interrupts before and after the call, and
+       either can raise.  */
+    rb_thread_call_without_gvl (gpgme_call_nogvl, c, NULL, NULL);
+  else
+    {
+      c->fn (c);
+      c->ran = 1;
+    }
 #else
   c->fn (c);
   c->ran = 1;
