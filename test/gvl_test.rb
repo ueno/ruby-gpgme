@@ -14,14 +14,13 @@ describe "GVL release" do
     Process.clock_gettime(Process::CLOCK_MONOTONIC)
   end
 
-  SLOW_GPG = File.expand_path('support/slow_gpg', __dir__)
-
   # Yield a context whose gpg takes 0.5 s longer for every operation.
   def with_slow_gpg
+    slow_gpg = File.expand_path('support/slow_gpg', __dir__)
     engine = GPGME::Engine.info.find { |e| e.protocol == GPGME::PROTOCOL_OpenPGP }
     ENV['SLOW_GPG_REAL'] = engine.file_name
     GPGME::Ctx.new(always_trust: true) do |ctx|
-      GPGME::gpgme_ctx_set_engine_info(ctx, GPGME::PROTOCOL_OpenPGP, SLOW_GPG,
+      GPGME::gpgme_ctx_set_engine_info(ctx, GPGME::PROTOCOL_OpenPGP, slow_gpg,
                                        engine.home_dir)
       yield ctx
     end

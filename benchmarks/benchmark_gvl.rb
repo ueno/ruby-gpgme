@@ -10,12 +10,17 @@ ext_dir = File.expand_path(ARGV[0] || File.join(__dir__, '..', 'tmp'))
 $LOAD_PATH.unshift(ext_dir, File.join(__dir__, '..', 'lib'))
 require 'gpgme'
 require 'tmpdir'
+require 'fileutils'
 
 ITERATIONS = Integer(ENV.fetch('ITERATIONS', 10))
 THREADS = Integer(ENV.fetch('THREADS', 4))
 TICK = 0.005
 
-home = ENV['BENCH_GNUPGHOME'] || Dir.mktmpdir
+home = ENV['BENCH_GNUPGHOME']
+unless home
+  home = Dir.mktmpdir
+  at_exit { FileUtils.remove_entry(home) }
+end
 GPGME::Engine.home_dir = home
 
 if GPGME::Key.find(:secret, 'bench@example.com').empty?

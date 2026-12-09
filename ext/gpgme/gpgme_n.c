@@ -974,17 +974,18 @@ gpgme_call_fiber_id (gpgme_call_t *c)
 static gpgme_error_t
 gpgme_call_run (gpgme_call_t *c)
 {
-  st_data_t fiber;
+  st_data_t fiber, owner;
   int i;
 
+  fiber = gpgme_call_fiber_id (c);
   for (i = 0; i < c->nbusy; i++)
-    if (st_lookup (busy_objects, (st_data_t)c->busy[i], NULL))
+    if (st_lookup (busy_objects, (st_data_t)c->busy[i], &owner))
       {
         gpgme_call_free (c);
-        rb_raise (rb_eThreadError, "%s is in use by another thread",
-                  c->busy[i] == c->ctx ? "GPGME::Ctx" : "GPGME::Data");
+        rb_raise (rb_eThreadError, "%s is in use by %s",
+                  c->busy[i] == c->ctx ? "GPGME::Ctx" : "GPGME::Data",
+                  owner == fiber ? "a running call" : "another thread");
       }
-  fiber = gpgme_call_fiber_id (c);
   /* Only after the busy check: a start from a callback, on the context
      of the running call, must not touch that call's pending entry.  If
      it did, op_finish would drop the entry for the refused start, and
