@@ -126,6 +126,22 @@ describe "GVL release" do
     end
   end
 
+  it "releases the GVL again once a pending context is released" do
+    # gpgme_release collects the pending operation, which gives back
+    # its count.
+    pending = GPGME::Ctx.new
+    err = GPGME::gpgme_op_export_start(pending, KEYS.first[:sha], 0,
+                                       GPGME::Data.new)
+    assert_nil GPGME::error_to_exception(err)
+    pending.release
+    with_slow_gpg do |ctx|
+      ticks = ticks_during do
+        ctx.import_keys(GPGME::Data.new(KEYS.first[:public]))
+      end
+      assert_operator ticks, :>=, 20
+    end
+  end
+
   it "runs operations from many threads at once" do
     thread_safe = GPGME.thread_safe?
     GPGME.thread_safe = false
