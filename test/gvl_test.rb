@@ -440,7 +440,12 @@ describe "GVL release" do
       # before the callback runs.
       sleep 0.2
       begin
-        GC.verify_compaction_references(expand_heap: true, toward: :empty)
+        begin
+          GC.verify_compaction_references(expand_heap: true, toward: :empty)
+        rescue ArgumentError
+          # Ruby 3.1 has no expand_heap keyword.
+          GC.verify_compaction_references(toward: :empty)
+        end
       rescue NotImplementedError
         thread.join
         skip "GC compaction not supported"
