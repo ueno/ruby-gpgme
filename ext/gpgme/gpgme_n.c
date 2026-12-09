@@ -680,6 +680,7 @@ struct gpgme_call
 
   /* An asynchronous operation, see gpgme_call_async.  */
   int async;
+  VALUE vctx;
   VALUE vargs;
   VALUE vedit_cb;
 
@@ -799,18 +800,16 @@ gpgme_call_keys (gpgme_call_t *c, VALUE vkeys)
   c->keys[len] = NULL;
 }
 
-/* Make the call start an asynchronous operation.  VARGS, and VEDIT_CB
-   unless it is Qundef, are passed to op_finish.  Call it after every
-   argument is converted and copied, because op_prepare runs here:
-   from now on only NoMemoryError can raise before gpgme_call_run, and
-   gpgme_call_run always calls op_finish.  */
+/* Make the call start an asynchronous operation of VCTX.
+   gpgme_call_run calls op_prepare before the call and op_finish after
+   it, with VARGS and VEDIT_CB unless that is Qundef.  */
 static void
 gpgme_call_async (gpgme_call_t *c, VALUE vctx, VALUE vargs, VALUE vedit_cb)
 {
   c->async = 1;
+  c->vctx = vctx;
   c->vargs = vargs;
   c->vedit_cb = vedit_cb;
-  op_prepare (c->ctx, vctx);
 }
 
 static void
@@ -968,11 +967,18 @@ gpgme_call_run (gpgme_call_t *c)
     if (st_lookup (busy_objects, (st_data_t)c->busy[i], NULL))
       {
         gpgme_call_free (c);
-        gpgme_call_finish_async (c);
         rb_raise (rb_eThreadError, "%s is in use by another thread",
                   c->busy[i] == c->ctx ? "GPGME::Ctx" : "GPGME::Data");
       }
   fiber = gpgme_call_fiber_id (c);
+  /* Only after the busy check: a start from a callback, on the context
+     of the running call, must not touch that call's pending entry.  If
+     it did, op_finish would drop the entry for the refused start, and
+     the outer start would leave its context unprotected.  Only
+     NoMemoryError can raise from here, and gpgme_call_ensure calls
+     op_finish.  */
+  if (c->async)
+    op_prepare (c->ctx, c->vctx);
   for (i = 0; i < c->nbusy; i++)
     st_insert (busy_objects, (st_data_t)c->busy[i], fiber);
   c->marked = 1;
