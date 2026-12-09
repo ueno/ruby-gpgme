@@ -1,3 +1,21 @@
+2.1.2 December 9, 2026
+
+- Fix memory safety bugs in the native extension (#227)
+  * Crash when the encrypt functions get a recipient that isn't an Array
+  * Crash when an output or callback argument isn't an Array
+  * Out-of-bounds pointer move when a write callback returns a negative
+    or too large count
+  * Use after free when a Ctx with a pending asynchronous operation is
+    released
+  * Hang in gpgme_wait after starting an operation on a Ctx with a
+    pending asynchronous one
+- Result fields that libgpgme leaves NULL are now nil, so verifying a
+  CMS signature without certificates no longer raises ArgumentError
+  (#227)
+- Operations on a Ctx with a pending asynchronous operation now fail
+  with GPG_ERR_INV_STATE until gpgme_wait returns it (#227)
+- Set autoclose: false on callback fds in the examples (#227)
+
 2.1.1 November 28, 2026
 
 - Fix "Cannot malloc during GC" crash when compacting Ctx objects (#223)

@@ -1,8 +1,8 @@
 Gem::Specification.new do |s|
   s.name              = 'gpgme'
-  s.version           = '2.1.1'
+  s.version           = '2.1.2'
   s.authors           = ['Daiki Ueno', 'Albert Llop']
-  s.date              = '2026-11-26'
+  s.date              = '2026-12-09'
   s.email             = 'ueno@gnu.org'
   s.extensions        = ['ext/gpgme/extconf.rb']
   s.files             = ['dependencies.yml'] +
