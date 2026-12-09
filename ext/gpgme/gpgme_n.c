@@ -114,8 +114,10 @@ enum {
   DATA_REF_CBS
 };
 
-static void
-owner_ref_set (void *owner, long slot, VALUE obj)
+/* Make sure OWNER has an array with room for SLOT, and return it.
+   Storing into a slot that exists doesn't allocate.  */
+static VALUE
+owner_ref_reserve (void *owner, long slot)
 {
   st_data_t refs;
 
@@ -124,7 +126,15 @@ owner_ref_set (void *owner, long slot, VALUE obj)
       refs = (st_data_t)rb_ary_new ();
       st_insert (owner_refs, (st_data_t)owner, refs);
     }
-  rb_ary_store ((VALUE)refs, slot, obj);
+  if (RARRAY_LEN((VALUE)refs) <= slot)
+    rb_ary_store ((VALUE)refs, slot, Qnil);
+  return (VALUE)refs;
+}
+
+static void
+owner_ref_set (void *owner, long slot, VALUE obj)
+{
+  rb_ary_store (owner_ref_reserve (owner, slot), slot, obj);
 }
 
 static void
@@ -200,16 +210,38 @@ ctx_entry_lookup (gpgme_ctx_t ctx)
   return NULL;
 }
 
-/* Record that libgpgme accepted an asynchronous operation on CTX.  It
-   keeps using the Ruby objects in VARGS until the operation is done.  */
+/* Prepare to start an asynchronous operation on CTX.  Call it right
+   before the libgpgme call, with every argument already converted, and
+   call op_finish right after.  Everything that can allocate, and so
+   raise, happens here: once libgpgme has accepted the operation, an
+   exception would leave the context listed but not recorded, and
+   gpgme_release would free it.  */
 static void
-op_started (gpgme_ctx_t ctx, VALUE vctx, VALUE vargs)
+op_prepare (gpgme_ctx_t ctx, VALUE vctx)
+{
+  owner_ref_reserve (ctx, CTX_REF_OP_ARGS);
+  rb_hash_aset (pending_ctxs, ULL2NUM((uintptr_t)ctx), vctx);
+}
+
+/* Record the result ERR of starting an operation on CTX.  On success,
+   libgpgme uses the Ruby objects in VARGS, and the callback array
+   VEDIT_CB unless it is Qundef, until the operation is done.  This
+   doesn't allocate, because op_prepare made room for everything.  */
+static void
+op_finish (gpgme_ctx_t ctx, gpgme_error_t err, VALUE vargs, VALUE vedit_cb)
 {
   struct ctx_entry *entry = ctx_entry_lookup (ctx);
 
-  rb_hash_aset (pending_ctxs, ULL2NUM((uintptr_t)ctx), vctx);
+  if (err)
+    {
+      if (entry->pending == 0)
+        rb_hash_delete (pending_ctxs, ULL2NUM((uintptr_t)ctx));
+      return;
+    }
   entry->pending++;
   owner_ref_set (ctx, CTX_REF_OP_ARGS, vargs);
+  if (vedit_cb != Qundef)
+    owner_ref_set (ctx, CTX_REF_EDIT_CB, vedit_cb);
 }
 
 /* Record that gpgme_wait returned CTX, which takes it off the done
@@ -267,19 +299,13 @@ wait_call (gpgme_ctx_t ctx, gpgme_error_t *status, int hang)
   return args.ret;
 }
 
-/* Take CTX off libgpgme's global lists before it is freed.  A finished
-   operation is collected, and a running one is canceled first.  */
-static void
-ctx_collect_pending (gpgme_ctx_t ctx)
+static VALUE
+ctx_collect_pending_body (VALUE arg)
 {
+  gpgme_ctx_t ctx = (gpgme_ctx_t)arg;
   struct ctx_entry *entry = ctx_entry_lookup (ctx);
   gpgme_error_t status;
 
-  if (!entry || entry->pending == 0)
-    return;
-  if (in_wait)
-    rb_raise (rb_eRuntimeError,
-              "can't release a ctx with a pending operation in gpgme_wait");
   while (entry->pending > 0)
     {
       /* gpgme_cancel moves a running operation to the done list.  It
@@ -294,6 +320,31 @@ ctx_collect_pending (gpgme_ctx_t ctx)
         }
       op_collected (ctx);
     }
+  return Qnil;
+}
+
+/* Take CTX off libgpgme's global lists before it is freed.  A finished
+   operation is collected, and a running one is canceled first.  If a
+   callback raises from gpgme_wait, CTX stays alive and listed, so
+   gpgme_release can be called again.  */
+static void
+ctx_collect_pending (gpgme_ctx_t ctx)
+{
+  struct ctx_entry *entry = ctx_entry_lookup (ctx);
+
+  if (!entry)
+    return;
+  if (entry->pending == 0)
+    {
+      /* An exception between op_prepare and op_finish can leave the
+         context in pending_ctxs.  */
+      rb_hash_delete (pending_ctxs, ULL2NUM((uintptr_t)ctx));
+      return;
+    }
+  if (in_wait)
+    rb_raise (rb_eRuntimeError,
+              "can't release a ctx with a pending operation in gpgme_wait");
+  ctx_collect_pending_body ((VALUE)ctx);
 }
 
 /* TypedData type definitions for Ruby 3.x compatibility */
@@ -1699,6 +1750,8 @@ rb_s_gpgme_op_genkey_start (VALUE dummy, VALUE vctx, VALUE vparms,
   gpgme_ctx_t ctx;
   gpgme_data_t pubkey = NULL, seckey = NULL;
   gpgme_error_t err;
+  VALUE vargs;
+  const char *parms;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -1710,9 +1763,12 @@ rb_s_gpgme_op_genkey_start (VALUE dummy, VALUE vctx, VALUE vparms,
   if (!NIL_P(vseckey))
     UNWRAP_GPGME_DATA(vseckey, seckey);
 
-  err = gpgme_op_genkey_start (ctx, StringValueCStr(vparms), pubkey, seckey);
-  if (!err)
-    op_started (ctx, vctx, rb_ary_new_from_args (2, vpubkey, vseckey));
+  parms = StringValueCStr(vparms);
+  vargs = rb_ary_new_from_args (2, vpubkey, vseckey);
+  op_prepare (ctx, vctx);
+  err = gpgme_op_genkey_start (ctx, parms, pubkey, seckey);
+  op_finish (ctx, err, vargs, Qundef);
+  RB_GC_GUARD(vparms);
   return LONG2NUM(err);
 }
 
@@ -1743,6 +1799,9 @@ rb_s_gpgme_op_export_start (VALUE dummy, VALUE vctx, VALUE vpattern,
   gpgme_ctx_t ctx;
   gpgme_data_t keydata;
   gpgme_error_t err;
+  VALUE vargs;
+  const char *pattern;
+  unsigned int mode;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -1751,10 +1810,13 @@ rb_s_gpgme_op_export_start (VALUE dummy, VALUE vctx, VALUE vpattern,
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
-  err = gpgme_op_export_start (ctx, StringValueCStr(vpattern),
-                               NUM2UINT(vmode), keydata);
-  if (!err)
-    op_started (ctx, vctx, rb_ary_new_from_args (1, vkeydata));
+  pattern = StringValueCStr(vpattern);
+  mode = NUM2UINT(vmode);
+  vargs = rb_ary_new_from_args (1, vkeydata);
+  op_prepare (ctx, vctx);
+  err = gpgme_op_export_start (ctx, pattern, mode, keydata);
+  op_finish (ctx, err, vargs, Qundef);
+  RB_GC_GUARD(vpattern);
   return LONG2NUM(err);
 }
 
@@ -1792,6 +1854,7 @@ rb_s_gpgme_op_export_ext_start (VALUE dummy, VALUE vctx, VALUE vpattern,
   gpgme_ctx_t ctx;
   gpgme_data_t keydata;
   gpgme_error_t err;
+  VALUE vargs;
   const char **pattern;
   unsigned int mode;
   VALUE vstrs;
@@ -1804,12 +1867,15 @@ rb_s_gpgme_op_export_ext_start (VALUE dummy, VALUE vctx, VALUE vpattern,
   UNWRAP_GPGME_DATA(vkeydata, keydata);
   mode = NUM2UINT(vmode);
   vstrs = string_array_new (vpattern);
+  vargs = rb_ary_new_from_args (1, vkeydata);
+  op_prepare (ctx, vctx);
+  /* No Ruby allocation from here until libgpgme has copied the
+     strings.  */
   pattern = cstr_array_new (vstrs);
 
   err = gpgme_op_export_ext_start (ctx, pattern, mode, keydata);
   xfree (pattern);
-  if (!err)
-    op_started (ctx, vctx, rb_ary_new_from_args (1, vkeydata));
+  op_finish (ctx, err, vargs, Qundef);
   RB_GC_GUARD(vstrs);
   return LONG2NUM(err);
 }
@@ -1849,6 +1915,7 @@ rb_s_gpgme_op_export_keys_start (VALUE dummy, VALUE vctx, VALUE vkeys,
   gpgme_key_t *keys;
   gpgme_data_t keydata;
   gpgme_error_t err;
+  VALUE vargs;
   unsigned int mode;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
@@ -1861,11 +1928,13 @@ rb_s_gpgme_op_export_keys_start (VALUE dummy, VALUE vctx, VALUE vkeys,
 
   mode = NUM2UINT(vmode);
   keys = key_array_new (vkeys);
+  /* Only NoMemoryError can leak KEYS from here.  */
+  vargs = rb_ary_new_from_args (1, vkeydata);
+  op_prepare (ctx, vctx);
 
   err = gpgme_op_export_keys_start (ctx, keys, mode, keydata);
   xfree (keys);
-  if (!err)
-    op_started (ctx, vctx, rb_ary_new_from_args (1, vkeydata));
+  op_finish (ctx, err, vargs, Qundef);
   return LONG2NUM(err);
 }
 #endif        /*HAVE_GPGME_OP_EXPORT_KEYS*/
@@ -1894,6 +1963,7 @@ rb_s_gpgme_op_import_start (VALUE dummy, VALUE vctx, VALUE vkeydata)
   gpgme_ctx_t ctx;
   gpgme_data_t keydata;
   gpgme_error_t err;
+  VALUE vargs;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -1902,9 +1972,10 @@ rb_s_gpgme_op_import_start (VALUE dummy, VALUE vctx, VALUE vkeydata)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
+  vargs = rb_ary_new_from_args (1, vkeydata);
+  op_prepare (ctx, vctx);
   err = gpgme_op_import_start (ctx, keydata);
-  if (!err)
-    op_started (ctx, vctx, rb_ary_new_from_args (1, vkeydata));
+  op_finish (ctx, err, vargs, Qundef);
   return LONG2NUM(err);
 }
 
@@ -1943,11 +2014,12 @@ rb_s_gpgme_op_import_keys_start (VALUE dummy, VALUE vctx, VALUE vkeys)
     rb_raise (rb_eArgError, "released ctx");
 
   keys = key_array_new (vkeys);
+  /* Only NoMemoryError can leak KEYS from here.  */
+  op_prepare (ctx, vctx);
 
   err = gpgme_op_import_keys_start (ctx, keys);
   xfree (keys);
-  if (!err)
-    op_started (ctx, vctx, Qnil);
+  op_finish (ctx, err, Qnil, Qundef);
   return LONG2NUM(err);
 }
 #endif        /*HAVE_GPGME_OP_EXPORT_KEYS*/
@@ -2043,6 +2115,7 @@ rb_s_gpgme_op_delete_start (VALUE dummy, VALUE vctx, VALUE vkey,
   gpgme_ctx_t ctx;
   gpgme_key_t key;
   gpgme_error_t err;
+  int allow_secret;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -2051,9 +2124,10 @@ rb_s_gpgme_op_delete_start (VALUE dummy, VALUE vctx, VALUE vkey,
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_KEY(vkey, key);
 
-  err = gpgme_op_delete_start (ctx, key, NUM2INT(vallow_secret));
-  if (!err)
-    op_started (ctx, vctx, Qnil);
+  allow_secret = NUM2INT(vallow_secret);
+  op_prepare (ctx, vctx);
+  err = gpgme_op_delete_start (ctx, key, allow_secret);
+  op_finish (ctx, err, Qnil, Qundef);
   return LONG2NUM(err);
 }
 
@@ -2273,6 +2347,7 @@ rb_s_gpgme_op_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   gpgme_data_t out = NULL;
   VALUE vcb;
   gpgme_error_t err;
+  VALUE vargs;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -2289,13 +2364,11 @@ rb_s_gpgme_op_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   /* Keep a reference to avoid GC. */
   rb_iv_set (vctx, "@edit_cb", vcb);
 
+  vargs = rb_ary_new_from_args (1, vout);
+  op_prepare (ctx, vctx);
   /* Use gpgme_op_interact_start with flags=0, shim converts keywords to status codes */
   err = gpgme_op_interact_start (ctx, key, 0, edit_cb_shim, (void *)vcb, out);
-  if (!err)
-    {
-      op_started (ctx, vctx, rb_ary_new_from_args (1, vout));
-      owner_ref_set (ctx, CTX_REF_EDIT_CB, vcb);
-    }
+  op_finish (ctx, err, vargs, vcb);
   return LONG2NUM(err);
 }
 
@@ -2339,6 +2412,7 @@ rb_s_gpgme_op_card_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   gpgme_data_t out = NULL;
   VALUE vcb;
   gpgme_error_t err;
+  VALUE vargs;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -2355,13 +2429,11 @@ rb_s_gpgme_op_card_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   /* Keep a reference to avoid GC. */
   rb_iv_set (vctx, "@card_edit_cb", vcb);
 
+  vargs = rb_ary_new_from_args (1, vout);
+  op_prepare (ctx, vctx);
   /* Use gpgme_op_interact_start with GPGME_INTERACT_CARD flag */
   err = gpgme_op_interact_start (ctx, key, GPGME_INTERACT_CARD, edit_cb_shim, (void *)vcb, out);
-  if (!err)
-    {
-      op_started (ctx, vctx, rb_ary_new_from_args (1, vout));
-      owner_ref_set (ctx, CTX_REF_EDIT_CB, vcb);
-    }
+  op_finish (ctx, err, vargs, vcb);
   return LONG2NUM(err);
 }
 
@@ -2421,6 +2493,7 @@ rb_s_gpgme_op_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   gpgme_data_t out = NULL;
   VALUE vcb;
   gpgme_error_t err;
+  VALUE vargs;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -2437,12 +2510,10 @@ rb_s_gpgme_op_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   /* Keep a reference to avoid GC. */
   rb_iv_set (vctx, "@edit_cb", vcb);
 
+  vargs = rb_ary_new_from_args (1, vout);
+  op_prepare (ctx, vctx);
   err = gpgme_op_edit_start (ctx, key, edit_cb, (void *)vcb, out);
-  if (!err)
-    {
-      op_started (ctx, vctx, rb_ary_new_from_args (1, vout));
-      owner_ref_set (ctx, CTX_REF_EDIT_CB, vcb);
-    }
+  op_finish (ctx, err, vargs, vcb);
   return LONG2NUM(err);
 }
 
@@ -2485,6 +2556,7 @@ rb_s_gpgme_op_card_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   gpgme_data_t out = NULL;
   VALUE vcb;
   gpgme_error_t err;
+  VALUE vargs;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -2501,12 +2573,10 @@ rb_s_gpgme_op_card_edit_start (VALUE dummy, VALUE vctx, VALUE vkey,
   /* Keep a reference to avoid GC. */
   rb_iv_set (vctx, "@card_edit_cb", vcb);
 
+  vargs = rb_ary_new_from_args (1, vout);
+  op_prepare (ctx, vctx);
   err = gpgme_op_card_edit_start (ctx, key, edit_cb, (void *)vcb, out);
-  if (!err)
-    {
-      op_started (ctx, vctx, rb_ary_new_from_args (1, vout));
-      owner_ref_set (ctx, CTX_REF_EDIT_CB, vcb);
-    }
+  op_finish (ctx, err, vargs, vcb);
   return LONG2NUM(err);
 }
 #endif /* GPGME_VERSION_NUMBER >= 0x020000 */
@@ -2609,6 +2679,7 @@ rb_s_gpgme_op_decrypt_start (VALUE dummy, VALUE vctx, VALUE vcipher,
   gpgme_ctx_t ctx;
   gpgme_data_t cipher, plain;
   gpgme_error_t err;
+  VALUE vargs;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -2618,9 +2689,10 @@ rb_s_gpgme_op_decrypt_start (VALUE dummy, VALUE vctx, VALUE vcipher,
   UNWRAP_GPGME_DATA(vcipher, cipher);
   UNWRAP_GPGME_DATA(vplain, plain);
 
+  vargs = rb_ary_new_from_args (2, vcipher, vplain);
+  op_prepare (ctx, vctx);
   err = gpgme_op_decrypt_start (ctx, cipher, plain);
-  if (!err)
-    op_started (ctx, vctx, rb_ary_new_from_args (2, vcipher, vplain));
+  op_finish (ctx, err, vargs, Qundef);
   return LONG2NUM(err);
 }
 
@@ -2696,6 +2768,7 @@ rb_s_gpgme_op_verify_start (VALUE dummy, VALUE vctx, VALUE vsig,
   gpgme_ctx_t ctx;
   gpgme_data_t sig, signed_text = NULL, plain = NULL;
   gpgme_error_t err;
+  VALUE vargs;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -2708,10 +2781,10 @@ rb_s_gpgme_op_verify_start (VALUE dummy, VALUE vctx, VALUE vsig,
   if (!NIL_P(vplain))
     UNWRAP_GPGME_DATA(vplain, plain);
 
+  vargs = rb_ary_new_from_args (3, vsig, vsigned_text, vplain);
+  op_prepare (ctx, vctx);
   err = gpgme_op_verify_start (ctx, sig, signed_text, plain);
-  if (!err)
-    op_started (ctx, vctx,
-                rb_ary_new_from_args (3, vsig, vsigned_text, vplain));
+  op_finish (ctx, err, vargs, Qundef);
   return LONG2NUM(err);
 }
 
@@ -2805,6 +2878,7 @@ rb_s_gpgme_op_decrypt_verify_start (VALUE dummy, VALUE vctx, VALUE vcipher,
   gpgme_ctx_t ctx;
   gpgme_data_t cipher, plain;
   gpgme_error_t err;
+  VALUE vargs;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -2814,9 +2888,10 @@ rb_s_gpgme_op_decrypt_verify_start (VALUE dummy, VALUE vctx, VALUE vcipher,
   UNWRAP_GPGME_DATA(vcipher, cipher);
   UNWRAP_GPGME_DATA(vplain, plain);
 
+  vargs = rb_ary_new_from_args (2, vcipher, vplain);
+  op_prepare (ctx, vctx);
   err = gpgme_op_decrypt_verify_start (ctx, cipher, plain);
-  if (!err)
-    op_started (ctx, vctx, rb_ary_new_from_args (2, vcipher, vplain));
+  op_finish (ctx, err, vargs, Qundef);
   return LONG2NUM(err);
 }
 
@@ -2896,6 +2971,8 @@ rb_s_gpgme_op_sign_start (VALUE dummy, VALUE vctx, VALUE vplain, VALUE vsig,
   gpgme_ctx_t ctx;
   gpgme_data_t plain, sig;
   gpgme_error_t err;
+  VALUE vargs;
+  int mode;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -2905,9 +2982,11 @@ rb_s_gpgme_op_sign_start (VALUE dummy, VALUE vctx, VALUE vplain, VALUE vsig,
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vsig, sig);
 
-  err = gpgme_op_sign_start (ctx, plain, sig, NUM2INT(vmode));
-  if (!err)
-    op_started (ctx, vctx, rb_ary_new_from_args (2, vplain, vsig));
+  mode = NUM2INT(vmode);
+  vargs = rb_ary_new_from_args (2, vplain, vsig);
+  op_prepare (ctx, vctx);
+  err = gpgme_op_sign_start (ctx, plain, sig, mode);
+  op_finish (ctx, err, vargs, Qundef);
   return LONG2NUM(err);
 }
 
@@ -3009,6 +3088,7 @@ rb_s_gpgme_op_encrypt_start (VALUE dummy, VALUE vctx, VALUE vrecp,
   gpgme_key_t *recp = NULL;
   gpgme_data_t plain, cipher;
   gpgme_error_t err;
+  VALUE vargs;
   int flags;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
@@ -3023,11 +3103,13 @@ rb_s_gpgme_op_encrypt_start (VALUE dummy, VALUE vctx, VALUE vrecp,
      performed.  Convert it last, so nothing can raise and leak it.  */
   if (!NIL_P(vrecp))
     recp = key_array_new (vrecp);
+  /* Only NoMemoryError can leak RECP from here.  */
+  vargs = rb_ary_new_from_args (2, vplain, vcipher);
+  op_prepare (ctx, vctx);
 
   err = gpgme_op_encrypt_start (ctx, recp, flags, plain, cipher);
   xfree (recp);
-  if (!err)
-    op_started (ctx, vctx, rb_ary_new_from_args (2, vplain, vcipher));
+  op_finish (ctx, err, vargs, Qundef);
   return LONG2NUM(err);
 }
 
@@ -3106,6 +3188,7 @@ rb_s_gpgme_op_encrypt_sign_start (VALUE dummy, VALUE vctx, VALUE vrecp,
   gpgme_key_t *recp = NULL;
   gpgme_data_t plain, cipher;
   gpgme_error_t err;
+  VALUE vargs;
   int flags;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
@@ -3120,11 +3203,13 @@ rb_s_gpgme_op_encrypt_sign_start (VALUE dummy, VALUE vctx, VALUE vrecp,
      performed.  Convert it last, so nothing can raise and leak it.  */
   if (!NIL_P(vrecp))
     recp = key_array_new (vrecp);
+  /* Only NoMemoryError can leak RECP from here.  */
+  vargs = rb_ary_new_from_args (2, vplain, vcipher);
+  op_prepare (ctx, vctx);
 
   err = gpgme_op_encrypt_sign_start (ctx, recp, flags, plain, cipher);
   xfree (recp);
-  if (!err)
-    op_started (ctx, vctx, rb_ary_new_from_args (2, vplain, vcipher));
+  op_finish (ctx, err, vargs, Qundef);
   return LONG2NUM(err);
 }
 
@@ -3182,6 +3267,7 @@ rb_s_gpgme_op_spawn_start (VALUE dummy, VALUE vctx, VALUE vfile,
   gpgme_data_t dataout = NULL;
   gpgme_data_t dataerr = NULL;
   gpgme_error_t err;
+  VALUE vargs;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
@@ -3196,6 +3282,10 @@ rb_s_gpgme_op_spawn_start (VALUE dummy, VALUE vctx, VALUE vfile,
   if (!NIL_P(vargv))
     vstrs = string_array_new (vargv);
   file = StringValueCStr(vfile);
+  vargs = rb_ary_new_from_args (3, vdatain, vdataout, vdataerr);
+  op_prepare (ctx, vctx);
+  /* No Ruby allocation from here until libgpgme has copied the
+     strings.  */
   if (!NIL_P(vargv))
     argv = cstr_array_new (vstrs);
 
@@ -3203,9 +3293,7 @@ rb_s_gpgme_op_spawn_start (VALUE dummy, VALUE vctx, VALUE vfile,
                               flags);
   if (argv)
     xfree (argv);
-  if (!err)
-    op_started (ctx, vctx,
-                rb_ary_new_from_args (3, vdatain, vdataout, vdataerr));
+  op_finish (ctx, err, vargs, Qundef);
   RB_GC_GUARD(vstrs);
   RB_GC_GUARD(vfile);
   return LONG2NUM(err);
