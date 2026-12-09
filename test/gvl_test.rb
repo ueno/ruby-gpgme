@@ -498,5 +498,46 @@ describe "GVL release" do
       assert_match(/in use/, error.message)
       ctx.release
     end
+
+    it "is forgotten when a fiber is dropped in the middle of a call" do
+      skip "needs fork" unless Process.respond_to?(:fork)
+      # A dropped fiber leaves its libgpgme call unfinished for good, which
+      # leaks memory on purpose.  Run it in a child that exits without
+      # running at_exit handlers, so leak checkers don't see it.
+      pid = fork do
+        ok = begin
+          GPGME.thread_safe = false
+          keys = GPGME::Key.find(:public, KEYS.first[:sha])
+          # Each Enumerator pauses a call inside its read callback, and
+          # is never resumed.
+          20.times do
+            enum = Enumerator.new do |y|
+              GPGME::Ctx.new(always_trust: true) do |ctx|
+                data = callback_data(TEXT[:plain]) { y << true }
+                ctx.encrypt(keys, data, GPGME::Data.new,
+                            GPGME::ENCRYPT_ALWAYS_TRUST)
+              end
+            end
+            enum.next
+          end
+          4.times { GC.start }
+          # New contexts may reuse the freed addresses.  This catches a
+          # stale mark only if one does, so it can miss.
+          50.times do
+            GPGME::Ctx.new(always_trust: true) do |ctx|
+              ctx.armor = true
+              ctx.keys(KEYS.first[:sha])
+            end
+          end
+          true
+        rescue ThreadError => e
+          warn e.message
+          false
+        end
+        exit!(ok ? 0 : 1)
+      end
+      Process.wait(pid)
+      assert $?.success?, "the child process found a stale busy mark"
+    end
   end
 end

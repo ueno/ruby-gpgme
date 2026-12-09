@@ -238,6 +238,18 @@ current_fiber_id (void)
   return (st_data_t)NUM2ULL(rb_obj_id (rb_fiber_current ()));
 }
 
+/* Forget the busy mark of PTR, which is being freed.  A call whose
+   fiber was dropped while one of its callbacks was suspended never
+   removes its marks, and a new object at the same address must not
+   inherit them.  */
+static void
+busy_object_delete (void *ptr)
+{
+  st_data_t key = (st_data_t)ptr;
+
+  st_delete (busy_objects, &key, NULL);
+}
+
 static void
 check_not_busy (const void *ptr, const char *what)
 {
@@ -490,6 +502,7 @@ gpgme_data_free(void *ptr)
 {
   if (ptr)
     {
+      busy_object_delete (ptr);
       owner_refs_delete (ptr);
       gpgme_data_release((gpgme_data_t)ptr);
     }
@@ -515,6 +528,7 @@ gpgme_ctx_free(void *ptr)
 
       if (st_delete (ctx_objects, &key, &value))
         xfree ((struct ctx_entry *)value);
+      busy_object_delete (ptr);
       owner_refs_delete (ptr);
       gpgme_release((gpgme_ctx_t)ptr);
     }
