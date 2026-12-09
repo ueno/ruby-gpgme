@@ -521,6 +521,12 @@ static const rb_data_type_t gpgme_trust_item_type = {
 #define UNWRAP_GPGME_DATA(vdh, dh)                                \
   TypedData_Get_Struct(vdh, struct gpgme_data, &gpgme_data_type, dh)
 
+/* The wrappers convert their arguments in this order: first everything
+   that can run Ruby code, such as NUM2INT (which calls to_int) and
+   StringValue (which calls to_str), then UNWRAP_GPGME_CTX, and the
+   pointers into strings last.  Ruby code run by a conversion could
+   otherwise release the context, or change a string whose bytes were
+   already taken, and libgpgme would then use freed memory.  */
 #define WRAP_GPGME_CTX(ctx)                                        \
   TypedData_Wrap_Struct(cCtx, &gpgme_ctx_type, ctx)
 /* `gpgme_ctx_t' is typedef'ed as `struct gpgme_context *'. */
@@ -630,11 +636,18 @@ static VALUE
 rb_s_gpgme_set_engine_info (VALUE dummy, VALUE vproto, VALUE vfile_name,
                             VALUE vhome_dir)
 {
-  gpgme_error_t err = gpgme_set_engine_info (NUM2INT(vproto),
-                                             NIL_P(vfile_name) ? NULL :
-                                             StringValueCStr(vfile_name),
-                                             NIL_P(vhome_dir) ? NULL :
-                                             StringValueCStr(vhome_dir));
+  int proto = NUM2INT(vproto);
+  gpgme_error_t err;
+
+  if (!NIL_P(vfile_name))
+    StringValue(vfile_name);
+  if (!NIL_P(vhome_dir))
+    StringValue(vhome_dir);
+  err = gpgme_set_engine_info (proto,
+                               NIL_P(vfile_name) ? NULL :
+                               StringValueCStr(vfile_name),
+                               NIL_P(vhome_dir) ? NULL :
+                               StringValueCStr(vhome_dir));
   return LONG2NUM(err);
 }
 
@@ -673,16 +686,21 @@ rb_s_gpgme_ctx_set_engine_info (VALUE dummy, VALUE vctx, VALUE vproto, VALUE vfi
                             VALUE vhome_dir)
 {
   gpgme_ctx_t ctx;
+  int proto = NUM2INT(vproto);
+  gpgme_error_t err;
 
+  if (!NIL_P(vfile_name))
+    StringValue(vfile_name);
+  if (!NIL_P(vhome_dir))
+    StringValue(vhome_dir);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  gpgme_error_t err = gpgme_ctx_set_engine_info (ctx,
-               NUM2INT(vproto),
-                                             NIL_P(vfile_name) ? NULL :
-                                             StringValueCStr(vfile_name),
-                                             NIL_P(vhome_dir) ? NULL :
-                                             StringValueCStr(vhome_dir));
+  err = gpgme_ctx_set_engine_info (ctx, proto,
+                                   NIL_P(vfile_name) ? NULL :
+                                   StringValueCStr(vfile_name),
+                                   NIL_P(vhome_dir) ? NULL :
+                                   StringValueCStr(vhome_dir));
   return LONG2NUM(err);
 }
 
@@ -1091,13 +1109,15 @@ rb_s_gpgme_set_ctx_flag (VALUE dummy, VALUE vctx, VALUE vname, VALUE vstr)
   char* name;
   char* str;
 
-  name = StringValueCStr(vname);
-  str = StringValueCStr(vstr);
+  StringValue(vname);
+  StringValue(vstr);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
 
+  name = StringValueCStr(vname);
+  str = StringValueCStr(vstr);
   err = gpgme_set_ctx_flag(ctx, name, str);
   return LONG2NUM(err);
 }
@@ -1127,11 +1147,12 @@ rb_s_gpgme_set_protocol (VALUE dummy, VALUE vctx, VALUE vproto)
 {
   gpgme_ctx_t ctx;
   gpgme_error_t err;
+  int arg = NUM2INT(vproto);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  err = gpgme_set_protocol (ctx, NUM2INT(vproto));
+  err = gpgme_set_protocol (ctx, arg);
   return LONG2NUM(err);
 }
 
@@ -1152,11 +1173,12 @@ static VALUE
 rb_s_gpgme_set_armor (VALUE dummy, VALUE vctx, VALUE vyes)
 {
   gpgme_ctx_t ctx;
+  int arg = NUM2INT(vyes);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  gpgme_set_armor (ctx, NUM2INT(vyes));
+  gpgme_set_armor (ctx, arg);
 
   return Qnil;
 }
@@ -1214,11 +1236,12 @@ static VALUE
 rb_s_gpgme_set_textmode (VALUE dummy, VALUE vctx, VALUE vyes)
 {
   gpgme_ctx_t ctx;
+  int arg = NUM2INT(vyes);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  gpgme_set_textmode (ctx, NUM2INT(vyes));
+  gpgme_set_textmode (ctx, arg);
   return Qnil;
 }
 
@@ -1239,11 +1262,12 @@ static VALUE
 rb_s_gpgme_set_include_certs (VALUE dummy, VALUE vctx, VALUE vnr_of_certs)
 {
   gpgme_ctx_t ctx;
+  int arg = NUM2INT(vnr_of_certs);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  gpgme_set_include_certs (ctx, NUM2INT(vnr_of_certs));
+  gpgme_set_include_certs (ctx, arg);
   return Qnil;
 }
 
@@ -1265,11 +1289,12 @@ rb_s_gpgme_set_keylist_mode (VALUE dummy, VALUE vctx, VALUE vmode)
 {
   gpgme_ctx_t ctx;
   gpgme_error_t err;
+  int arg = NUM2INT(vmode);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  err = gpgme_set_keylist_mode (ctx, NUM2INT(vmode));
+  err = gpgme_set_keylist_mode (ctx, arg);
   return LONG2NUM(err);
 }
 
@@ -1455,12 +1480,15 @@ rb_s_gpgme_set_locale (VALUE dummy, VALUE vctx, VALUE vcategory, VALUE vvalue)
 {
   gpgme_ctx_t ctx;
   gpgme_error_t err;
+  int category;
 
+  category = NUM2INT(vcategory);
+  StringValue(vvalue);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
 
-  err = gpgme_set_locale (ctx, NUM2INT(vcategory), StringValueCStr(vvalue));
+  err = gpgme_set_locale (ctx, category, StringValueCStr(vvalue));
   return LONG2NUM(err);
 }
 
@@ -1470,12 +1498,13 @@ rb_s_gpgme_set_pinentry_mode (VALUE dummy, VALUE vctx, VALUE vmode)
 {
   gpgme_ctx_t ctx;
   gpgme_error_t err;
+  int arg = NUM2INT(vmode);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
 
-  err = gpgme_set_pinentry_mode (ctx, NUM2INT(vmode));
+  err = gpgme_set_pinentry_mode (ctx, arg);
   return LONG2NUM(err);
 }
 
@@ -1587,16 +1616,20 @@ rb_s_gpgme_op_keylist_start (VALUE dummy, VALUE vctx, VALUE vpattern,
 {
   gpgme_ctx_t ctx;
   gpgme_error_t err;
+  int secret_only;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  if (!NIL_P(vpattern))
+    StringValue(vpattern);
+  secret_only = NUM2INT(vsecret_only);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
 
   err = gpgme_op_keylist_start (ctx, NIL_P(vpattern) ? NULL :
                                 StringValueCStr(vpattern),
-                                NUM2INT(vsecret_only));
+                                secret_only);
   if (gpgme_err_code (err) == GPG_ERR_NO_ERROR)
     SET_KEYLIST_IN_PROGRESS(vctx);
   return LONG2NUM(err);
@@ -1614,16 +1647,15 @@ rb_s_gpgme_op_keylist_ext_start (VALUE dummy, VALUE vctx, VALUE vpattern,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  secret_only = NUM2INT(vsecret_only);
+  if (!NIL_P(vpattern))
+    vstrs = string_array_new (vpattern);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
 
-  secret_only = NUM2INT(vsecret_only);
   if (!NIL_P(vpattern))
-    {
-      vstrs = string_array_new (vpattern);
-      pattern = cstr_array_new (vstrs);
-    }
+    pattern = cstr_array_new (vstrs);
 
   err = gpgme_op_keylist_ext_start (ctx, pattern, secret_only, 0);
   if (gpgme_err_code (err) == GPG_ERR_NO_ERROR)
@@ -1807,12 +1839,15 @@ rb_s_gpgme_get_key (VALUE dummy, VALUE vctx, VALUE vfpr, VALUE rkey,
   gpgme_ctx_t ctx;
   gpgme_error_t err;
   gpgme_key_t key;
+  int secret;
 
   Check_Type (rkey, T_ARRAY);
+  StringValue(vfpr);
+  secret = NUM2INT(vsecret);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  err = gpgme_get_key (ctx, StringValueCStr(vfpr), &key, NUM2INT(vsecret));
+  err = gpgme_get_key (ctx, StringValueCStr(vfpr), &key, secret);
 
   if (gpgme_err_code(err) == GPG_ERR_NO_ERROR)
     {
@@ -1833,6 +1868,7 @@ rb_s_gpgme_op_genkey (VALUE dummy, VALUE vctx, VALUE vparms, VALUE vpubkey,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  StringValue(vparms);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
@@ -1857,6 +1893,7 @@ rb_s_gpgme_op_genkey_start (VALUE dummy, VALUE vctx, VALUE vparms,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  StringValue(vparms);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
@@ -1881,16 +1918,18 @@ rb_s_gpgme_op_export (VALUE dummy, VALUE vctx, VALUE vpattern, VALUE vmode,
   gpgme_ctx_t ctx;
   gpgme_data_t keydata;
   gpgme_error_t err;
+  unsigned int mode;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  StringValue(vpattern);
+  mode = NUM2UINT(vmode);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
-  err = gpgme_op_export (ctx, StringValueCStr(vpattern), NUM2UINT(vmode),
-                         keydata);
+  err = gpgme_op_export (ctx, StringValueCStr(vpattern), mode, keydata);
   return LONG2NUM(err);
 }
 
@@ -1907,13 +1946,14 @@ rb_s_gpgme_op_export_start (VALUE dummy, VALUE vctx, VALUE vpattern,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  StringValue(vpattern);
+  mode = NUM2UINT(vmode);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
   pattern = StringValueCStr(vpattern);
-  mode = NUM2UINT(vmode);
   vargs = rb_ary_new_from_args (1, vkeydata);
   op_prepare (ctx, vctx);
   err = gpgme_op_export_start (ctx, pattern, mode, keydata);
@@ -1935,12 +1975,12 @@ rb_s_gpgme_op_export_ext (VALUE dummy, VALUE vctx, VALUE vpattern, VALUE vmode,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  mode = NUM2UINT(vmode);
+  vstrs = string_array_new (vpattern);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vkeydata, keydata);
-  mode = NUM2UINT(vmode);
-  vstrs = string_array_new (vpattern);
   pattern = cstr_array_new (vstrs);
 
   err = gpgme_op_export_ext (ctx, pattern, mode, keydata);
@@ -1963,12 +2003,12 @@ rb_s_gpgme_op_export_ext_start (VALUE dummy, VALUE vctx, VALUE vpattern,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  mode = NUM2UINT(vmode);
+  vstrs = string_array_new (vpattern);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vkeydata, keydata);
-  mode = NUM2UINT(vmode);
-  vstrs = string_array_new (vpattern);
   vargs = rb_ary_new_from_args (1, vkeydata);
   op_prepare (ctx, vctx);
   /* No Ruby allocation from here until libgpgme has copied the
@@ -1995,13 +2035,13 @@ rb_s_gpgme_op_export_keys (VALUE dummy, VALUE vctx, VALUE vkeys,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  mode = NUM2UINT(vmode);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
 
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
-  mode = NUM2UINT(vmode);
   keys = key_array_new (vkeys);
 
   err = gpgme_op_export_keys (ctx, keys, mode, keydata);
@@ -2022,13 +2062,13 @@ rb_s_gpgme_op_export_keys_start (VALUE dummy, VALUE vctx, VALUE vkeys,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  mode = NUM2UINT(vmode);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
 
   UNWRAP_GPGME_DATA(vkeydata, keydata);
 
-  mode = NUM2UINT(vmode);
   keys = key_array_new (vkeys);
   /* Only NoMemoryError can leak KEYS from here.  */
   vargs = rb_ary_new_from_args (1, vkeydata);
@@ -2177,15 +2217,17 @@ rb_s_gpgme_op_delete (VALUE dummy, VALUE vctx, VALUE vkey, VALUE vallow_secret)
   gpgme_ctx_t ctx;
   gpgme_key_t key;
   gpgme_error_t err;
+  int arg;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  arg = NUM2INT(vallow_secret);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_KEY(vkey, key);
 
-  err = gpgme_op_delete (ctx, key, NUM2INT(vallow_secret));
+  err = gpgme_op_delete (ctx, key, arg);
   return LONG2NUM(err);
 }
 
@@ -2197,15 +2239,17 @@ rb_s_gpgme_op_delete_ext (VALUE dummy, VALUE vctx, VALUE vkey, VALUE vflags)
   gpgme_ctx_t ctx;
   gpgme_key_t key;
   gpgme_error_t err;
+  int arg;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  arg = NUM2INT(vflags);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_KEY(vkey, key);
 
-  err = gpgme_op_delete_ext (ctx, key, NUM2INT(vflags));
+  err = gpgme_op_delete_ext (ctx, key, arg);
   return LONG2NUM(err);
 }
 #endif
@@ -2221,12 +2265,12 @@ rb_s_gpgme_op_delete_start (VALUE dummy, VALUE vctx, VALUE vkey,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  allow_secret = NUM2INT(vallow_secret);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_KEY(vkey, key);
 
-  allow_secret = NUM2INT(vallow_secret);
   op_prepare (ctx, vctx);
   err = gpgme_op_delete_start (ctx, key, allow_secret);
   op_finish (ctx, err, Qnil, Qundef);
@@ -2695,14 +2739,16 @@ rb_s_gpgme_op_trustlist_start (VALUE dummy, VALUE vctx, VALUE vpattern,
 {
   gpgme_ctx_t ctx;
   gpgme_error_t err;
+  int max_level;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  StringValue(vpattern);
+  max_level = NUM2INT(vmax_level);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-  err = gpgme_op_trustlist_start (ctx, StringValueCStr(vpattern),
-                                  NUM2INT(vmax_level));
+  err = gpgme_op_trustlist_start (ctx, StringValueCStr(vpattern), max_level);
   return LONG2NUM(err);
 }
 
@@ -3035,12 +3081,13 @@ rb_s_gpgme_signers_enum (VALUE dummy, VALUE vctx, VALUE vseq)
 {
   gpgme_ctx_t ctx;
   gpgme_key_t key;
+  int arg = NUM2INT(vseq);
 
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
 
-  key = gpgme_signers_enum (ctx, NUM2INT(vseq));
+  key = gpgme_signers_enum (ctx, arg);
   if (!key)
     return Qnil;
   return WRAP_GPGME_KEY(key);
@@ -3053,16 +3100,18 @@ rb_s_gpgme_op_sign (VALUE dummy, VALUE vctx, VALUE vplain, VALUE vsig,
   gpgme_ctx_t ctx;
   gpgme_data_t plain, sig;
   gpgme_error_t err;
+  int mode;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  mode = NUM2INT(vmode);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vsig, sig);
 
-  err = gpgme_op_sign (ctx, plain, sig, NUM2INT(vmode));
+  err = gpgme_op_sign (ctx, plain, sig, mode);
 
   RB_GC_GUARD(vctx);
   RB_GC_GUARD(vplain);
@@ -3083,13 +3132,13 @@ rb_s_gpgme_op_sign_start (VALUE dummy, VALUE vctx, VALUE vplain, VALUE vsig,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  mode = NUM2INT(vmode);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vsig, sig);
 
-  mode = NUM2INT(vmode);
   vargs = rb_ary_new_from_args (2, vplain, vsig);
   op_prepare (ctx, vctx);
   err = gpgme_op_sign_start (ctx, plain, sig, mode);
@@ -3165,12 +3214,12 @@ rb_s_gpgme_op_encrypt (VALUE dummy, VALUE vctx, VALUE vrecp, VALUE vflags,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  flags = NUM2INT(vflags);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
-  flags = NUM2INT(vflags);
   /* If RECP is `NULL', symmetric rather than public key encryption is
      performed.  Convert it last, so nothing can raise and leak it.  */
   if (!NIL_P(vrecp))
@@ -3200,12 +3249,12 @@ rb_s_gpgme_op_encrypt_start (VALUE dummy, VALUE vctx, VALUE vrecp,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  flags = NUM2INT(vflags);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
-  flags = NUM2INT(vflags);
   /* If RECP is `NULL', symmetric rather than public key encryption is
      performed.  Convert it last, so nothing can raise and leak it.  */
   if (!NIL_P(vrecp))
@@ -3265,12 +3314,12 @@ rb_s_gpgme_op_encrypt_sign (VALUE dummy, VALUE vctx, VALUE vrecp, VALUE vflags,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  flags = NUM2INT(vflags);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
-  flags = NUM2INT(vflags);
   /* If RECP is `NULL', symmetric rather than public key encryption is
      performed.  Convert it last, so nothing can raise and leak it.  */
   if (!NIL_P(vrecp))
@@ -3300,12 +3349,12 @@ rb_s_gpgme_op_encrypt_sign_start (VALUE dummy, VALUE vctx, VALUE vrecp,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  flags = NUM2INT(vflags);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   UNWRAP_GPGME_DATA(vplain, plain);
   UNWRAP_GPGME_DATA(vcipher, cipher);
-  flags = NUM2INT(vflags);
   /* If RECP is `NULL', symmetric rather than public key encryption is
      performed.  Convert it last, so nothing can raise and leak it.  */
   if (!NIL_P(vrecp))
@@ -3325,8 +3374,10 @@ rb_s_gpgme_wait (VALUE dummy, VALUE vctx, VALUE rstatus, VALUE vhang)
 {
   gpgme_ctx_t ctx = NULL, ret;
   gpgme_error_t status;
+  int hang;
 
   Check_Type (rstatus, T_ARRAY);
+  hang = NUM2INT(vhang);
 
   /* The CTX argument can be `NULL'.  In that case, `gpgme_wait' waits
      for any context to complete its operation. */
@@ -3337,7 +3388,7 @@ rb_s_gpgme_wait (VALUE dummy, VALUE vctx, VALUE rstatus, VALUE vhang)
         rb_raise (rb_eArgError, "released ctx");
     }
 
-  ret = wait_call (ctx, &status, NUM2INT(vhang));
+  ret = wait_call (ctx, &status, hang);
   if (ret)
     {
       if (ret != ctx)
@@ -3378,16 +3429,17 @@ rb_s_gpgme_op_spawn_start (VALUE dummy, VALUE vctx, VALUE vfile,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  flags = NUM2INT(vflags);
+  if (!NIL_P(vargv))
+    vstrs = string_array_new (vargv);
+  StringValue(vfile);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
 
-  flags = NUM2INT(vflags);
   UNWRAP_GPGME_DATA(vdatain, datain);
   UNWRAP_GPGME_DATA(vdataout, dataout);
   UNWRAP_GPGME_DATA(vdataerr, dataerr);
-  if (!NIL_P(vargv))
-    vstrs = string_array_new (vargv);
   file = StringValueCStr(vfile);
   vargs = rb_ary_new_from_args (3, vdatain, vdataout, vdataerr);
   op_prepare (ctx, vctx);
@@ -3423,16 +3475,17 @@ rb_s_gpgme_op_spawn (VALUE dummy, VALUE vctx, VALUE vfile,
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  flags = NUM2INT(vflags);
+  if (!NIL_P(vargv))
+    vstrs = string_array_new (vargv);
+  StringValue(vfile);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
 
-  flags = NUM2INT(vflags);
   UNWRAP_GPGME_DATA(vdatain, datain);
   UNWRAP_GPGME_DATA(vdataout, dataout);
   UNWRAP_GPGME_DATA(vdataerr, dataerr);
-  if (!NIL_P(vargv))
-    vstrs = string_array_new (vargv);
   file = StringValueCStr(vfile);
   if (!NIL_P(vargv))
     argv = cstr_array_new (vstrs);
@@ -3454,19 +3507,21 @@ rb_s_gpgme_op_random_bytes (VALUE dummy, VALUE vctx, VALUE vsize, VALUE vmode)
   gpgme_ctx_t ctx;
   gpgme_error_t err;
   size_t size;
+  int mode;
   char *buffer;
   VALUE result;
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  size = NUM2SIZET(vsize);
+  mode = NUM2INT(vmode);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
 
-  size = NUM2SIZET(vsize);
   buffer = ALLOC_N(char, size);
 
-  err = gpgme_op_random_bytes (ctx, NUM2INT(vmode), buffer, size);
+  err = gpgme_op_random_bytes (ctx, mode, buffer, size);
   if (err) {
     xfree(buffer);
     return LONG2NUM(err);
@@ -3486,11 +3541,10 @@ rb_s_gpgme_op_random_value (VALUE dummy, VALUE vctx, VALUE vlimit)
 
   CHECK_KEYLIST_NOT_IN_PROGRESS(vctx);
 
+  limit = NUM2SIZET(vlimit);
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
-
-  limit = NUM2SIZET(vlimit);
   err = gpgme_op_random_value (ctx, limit, &result);
   if (gpgme_err_code(err) == GPG_ERR_NO_ERROR)
     return SIZET2NUM(result);
