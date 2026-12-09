@@ -3190,6 +3190,11 @@ rb_s_gpgme_op_edit (VALUE dummy, VALUE vctx, VALUE vkey,
   /* Keep a reference to avoid GC. */
   rb_iv_set (vctx, "@edit_cb", vcb);
 
+  /* libgpgme gets the address of the callback array.  RB_GC_GUARD below
+     keeps it on this stack, which keeps it alive and pins it.  Don't
+     store it in CTX_REF_EDIT_CB: that slot holds the callback of a
+     pending edit_start on the same context, and if this call fails to
+     start, that callback would be freed while libgpgme still has it.  */
   gpgme_call_init (&c, call_op_interact, ctx);
   c.u[0] = 0;
   c.p[0] = out;
@@ -3267,6 +3272,11 @@ rb_s_gpgme_op_card_edit (VALUE dummy, VALUE vctx, VALUE vkey,
   /* Keep a reference to avoid GC. */
   rb_iv_set (vctx, "@card_edit_cb", vcb);
 
+  /* libgpgme gets the address of the callback array.  RB_GC_GUARD below
+     keeps it on this stack, which keeps it alive and pins it.  Don't
+     store it in CTX_REF_EDIT_CB: that slot holds the callback of a
+     pending edit_start on the same context, and if this call fails to
+     start, that callback would be freed while libgpgme still has it.  */
   gpgme_call_init (&c, call_op_interact, ctx);
   c.u[0] = GPGME_INTERACT_CARD;
   c.p[0] = out;
@@ -3388,6 +3398,11 @@ rb_s_gpgme_op_edit (VALUE dummy, VALUE vctx, VALUE vkey,
   /* Keep a reference to avoid GC. */
   rb_iv_set (vctx, "@edit_cb", vcb);
 
+  /* libgpgme gets the address of the callback array.  RB_GC_GUARD below
+     keeps it on this stack, which keeps it alive and pins it.  Don't
+     store it in CTX_REF_EDIT_CB: that slot holds the callback of a
+     pending edit_start on the same context, and if this call fails to
+     start, that callback would be freed while libgpgme still has it.  */
   gpgme_call_init (&c, call_op_edit, ctx);
   c.p[0] = out;
   c.p[1] = (void *)vcb;
@@ -3463,6 +3478,11 @@ rb_s_gpgme_op_card_edit (VALUE dummy, VALUE vctx, VALUE vkey,
   /* Keep a reference to avoid GC. */
   rb_iv_set (vctx, "@card_edit_cb", vcb);
 
+  /* libgpgme gets the address of the callback array.  RB_GC_GUARD below
+     keeps it on this stack, which keeps it alive and pins it.  Don't
+     store it in CTX_REF_EDIT_CB: that slot holds the callback of a
+     pending edit_start on the same context, and if this call fails to
+     start, that callback would be freed while libgpgme still has it.  */
   gpgme_call_init (&c, call_op_card_edit, ctx);
   c.p[0] = out;
   c.p[1] = (void *)vcb;

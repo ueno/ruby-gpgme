@@ -273,6 +273,45 @@ describe "GVL release" do
     end
   end
 
+  it "keeps a pending edit's callback when a later edit fails to start" do
+    key = GPGME::Key.find(:public, KEYS.first[:sha]).first
+    calls = 0
+    edit = proc do |_hook, _status, _args, fd|
+      calls += 1
+      if fd >= 0
+        io = IO.for_fd(fd, 'w', autoclose: false)
+        io.write("quit\n")
+        io.flush
+      end
+    end
+    pending = GPGME::Ctx.new
+    err = GPGME::gpgme_op_edit_start(pending, key, edit, nil, GPGME::Data.new)
+    assert_nil GPGME::error_to_exception(err)
+    edit = nil
+
+    # From a callback of another operation, start a synchronous edit on
+    # the same context whose output is busy, so it fails to start.  The
+    # pending operation alone makes it fail with GPG_ERR_INV_STATE.
+    failed = false
+    cipher = GPGME::Data.new
+    plain = callback_data(TEXT[:plain]) do
+      next if failed
+      err = GPGME::gpgme_op_edit(pending, key, proc {}, nil, cipher)
+      # GPG_ERR_INV_STATE, which GPGME doesn't define as a constant.
+      assert_equal 156, GPGME::gpgme_err_code(err)
+      failed = true
+    end
+    GPGME::Ctx.new(always_trust: true) do |ctx|
+      ctx.encrypt([key], plain, cipher, GPGME::ENCRYPT_ALWAYS_TRUST)
+    end
+    assert failed
+
+    3.times { GC.start; Array.new(10_000) { [1, 2] } }
+    assert_same pending, GPGME::gpgme_wait(pending, [], 1)
+    assert_operator calls, :>, 0
+    pending.release
+  end
+
   describe "an object in use" do
     # Start an encryption on another thread, and yield while its read
     # callback waits.
