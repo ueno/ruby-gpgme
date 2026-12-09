@@ -178,6 +178,12 @@ A `GPGME::Ctx` or `GPGME::Data` object can only be used by one thread at
 a time. Using it from another thread while an operation runs raises
 `ThreadError`.
 
+The low-level asynchronous functions (`gpgme_op_*_start` and
+`gpgme_wait`) keep the GVL. While an asynchronous operation is pending,
+until `gpgme_wait` returns its context or the context is released, every
+other call keeps the GVL too. The high-level API never starts
+asynchronous operations.
+
 `GPGME.thread_safe` is on by default. It runs high-level operations one
 at a time through a global lock, so other threads still run but GPGME
 operations don't overlap. Turn it off to run operations in parallel:
