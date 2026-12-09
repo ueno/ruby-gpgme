@@ -369,6 +369,61 @@ describe "GPGME native extension" do
     end
   end
 
+  describe "argument conversions" do
+    def converting(method, value, &block)
+      obj = Object.new
+      obj.define_singleton_method(method) do
+        block.call
+        value
+      end
+      obj
+    end
+
+    it "read a string after Ruby code in to_int has changed it" do
+      sha = KEYS[1][:sha]
+      expected = export_size(sha)
+
+      %i[gpgme_op_export gpgme_op_export_start].each do |op|
+        GPGME::Ctx.new do |ctx|
+          # A long pattern lives in its own buffer, which replace frees.
+          pattern = "x" * 5000
+          mode = converting(:to_int, 0) { pattern.replace(sha) }
+          data = GPGME::Data.new
+          err = GPGME.send(op, ctx, pattern, mode, data)
+          assert_nil GPGME::error_to_exception(err)
+          if op == :gpgme_op_export_start
+            status = []
+            GPGME::gpgme_wait(ctx, status, 1)
+            assert_nil GPGME::error_to_exception(status.first)
+          end
+          data.seek(0)
+          assert_equal expected, data.read.bytesize
+        end
+      end
+    end
+
+    it "raise when Ruby code in a conversion releases the context" do
+      calls = {
+        gpgme_set_armor: ->(ctx, arg) { GPGME::gpgme_set_armor(ctx, arg) },
+        gpgme_set_keylist_mode: ->(ctx, arg) { GPGME::gpgme_set_keylist_mode(ctx, arg) },
+        gpgme_op_random_value: ->(ctx, arg) { GPGME::gpgme_op_random_value(ctx, arg) },
+        gpgme_wait: ->(ctx, arg) { GPGME::gpgme_wait(ctx, [], arg) },
+      }
+      calls.each do |name, call|
+        next unless GPGME.respond_to?(name)
+        ctx = GPGME::Ctx.new
+        arg = converting(:to_int, 1) { ctx.release }
+        assert_raises(ArgumentError, name.to_s) { call.(ctx, arg) }
+      end
+
+      ctx = GPGME::Ctx.new
+      pattern = converting(:to_str, "") { ctx.release }
+      assert_raises(ArgumentError) do
+        GPGME::gpgme_op_keylist_start(ctx, pattern, 0)
+      end
+    end
+  end
+
   describe "array arguments" do
     it "raise without leaking when an element is not a String" do
       GPGME::Ctx.new do |ctx|
