@@ -901,7 +901,10 @@ gpgme_call_body (VALUE arg)
   gpgme_call_t *c = (gpgme_call_t *)arg;
 
 #ifdef RUBY_GPGME_RELEASE_GVL
-  if (async_ops == 0)
+  /* A start keeps the GVL even with nothing pending.  It only starts
+     gpg, and once libgpgme lists its context, a gpgme_wait on another
+     thread could do that context's I/O while the start still runs.  */
+  if (async_ops == 0 && !c->async)
     /* This handles pending interrupts before and after the call, and
        either can raise.  */
     rb_thread_call_without_gvl (gpgme_call_nogvl, c, NULL, NULL);
