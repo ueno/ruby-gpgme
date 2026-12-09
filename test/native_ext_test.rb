@@ -188,6 +188,48 @@ describe "GPGME native extension" do
         end
       end
     end
+
+    it "verify a CMS signature that carries no certificates" do
+      skip "gpgsm not available" unless GPGME::Engine.check_version(GPGME::PROTOCOL_CMS)
+
+      # Made with `openssl cms -sign -nocerts -nodetach` over "hello",
+      # using a throwaway self-signed certificate.  libgpgme leaves the
+      # fingerprint NULL because gpgsm can't find the signer, and
+      # verify_result used to raise ArgumentError on it.
+      sig = <<~B64.unpack1("m")
+        MIICSgYJKoZIhvcNAQcCoIICOzCCAjcCAQExDTALBglghkgBZQMEAgEwFAYJKoZI
+        hvcNAQcBoAcEBWhlbGxvMYICCzCCAgcCAQEwMjAaMRgwFgYDVQQDDA9ydWJ5LWdw
+        Z21lIHRlc3QCFEx8OJARSzIknIXp+TqyxP1q1mmkMAsGCWCGSAFlAwQCAaCBrTAY
+        BgkqhkiG9w0BCQMxCwYJKoZIhvcNAQcBMBwGCSqGSIb3DQEJBTEPFw0yNjEyMDkw
+        ODA3MDNaMC8GCSqGSIb3DQEJBDEiBCAs8k26X7CjDiboOyrFueKeGxYeXB+nQl5z
+        BDNik4uYJDBCBgkqhkiG9w0BCQ8xNTAzMAsGCWCGSAFlAwQBKjALBglghkgBZQME
+        ARYwCwYJYIZIAWUDBAECMAoGCCqGSIb3DQMHMA0GCSqGSIb3DQEBAQUABIIBAG/w
+        tzhM7dfpbMfpyDy24/+5AtbewPv5XcQ5Q9jvl9/d20xxfR16eTAxhc3VvbtStjfv
+        xUNgQskOiTS+3n5RBRIRKA4p/68hJMGM5aA2Al85c0+8cJTySfjO63nacbDyZzDb
+        pyYhaDHvovm3nqS0FDkIP1Afefp/+D+U6rUhqS6Wy3Hv6I8LIPne+B1+Zp9uh4oY
+        pmE/3tmlDRSNz/Lna8mSO+Xdt3Rpb8OahNl/8MEJZO8DlseaScR+bqFN8/dQiNyh
+        7LL8J7GXTPYtL4tRRmlY4o99tX3SwKsYlp7aJ3JLjnatGKMLxUQMW9j446WWordB
+        67eToPoFQXmMYA+7Yyg=
+      B64
+
+      Dir.mktmpdir do |home|
+        GPGME::Ctx.new(protocol: GPGME::PROTOCOL_CMS) do |ctx|
+          ctx.set_engine_info(GPGME::PROTOCOL_CMS, nil, home)
+          plain = GPGME::Data.new
+          ctx.verify(GPGME::Data.new(sig), nil, plain)
+          plain.seek(0)
+          assert_equal "hello", plain.read
+
+          signatures = ctx.verify_result.signatures
+          assert_equal 1, signatures.size
+          signature = signatures.first
+          assert_nil signature.fpr
+          assert_equal GPGME::GPG_ERR_NO_PUBKEY, GPGME::gpgme_err_code(signature.status)
+          assert_nil signature.from
+          assert_nil signature.key
+        end
+      end
+    end
   end
 
   describe "GC.compact" do
