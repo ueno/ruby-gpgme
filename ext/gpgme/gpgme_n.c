@@ -687,6 +687,7 @@ struct gpgme_call
   int nbusy;
   int marked;
   int ran;                      /* libgpgme made the call.  */
+  int nogvl;                    /* The call runs without the GVL.  */
   int done;                     /* The caller gets the results.  */
 
   /* Callback state.  */
@@ -695,8 +696,9 @@ struct gpgme_call
 };
 
 #ifdef RUBY_GPGME_RELEASE_GVL
-/* The call that is running without the GVL on this thread, or NULL.
-   It is set only while no Ruby code runs: callbacks clear it before
+/* The call that libgpgme is running on this thread, or NULL.  It
+   usually runs without the GVL, and its nogvl field says so.  It is
+   set only while no Ruby code runs: callbacks clear it before
    they run Ruby code and set it again after.  So Ruby code always sees
    NULL, and a call started from a callback, or from another fiber that
    a callback switched to, never sees the outer call.  */
@@ -884,6 +886,7 @@ gpgme_call_nogvl (void *arg)
 {
   gpgme_call_t *c = arg;
 
+  c->nogvl = 1;
   current_call = c;
   c->fn (c);
   current_call = NULL;
@@ -904,7 +907,11 @@ gpgme_call_body (VALUE arg)
     rb_thread_call_without_gvl (gpgme_call_nogvl, c, NULL, NULL);
   else
     {
+      /* Keep the GVL, but still run callbacks under rb_protect, so an
+         exception doesn't unwind through libgpgme.  */
+      current_call = c;
       c->fn (c);
+      current_call = NULL;
       c->ran = 1;
     }
 #else
@@ -1058,7 +1065,10 @@ callback_run (VALUE (*fn) (VALUE), void *arg)
       cb.arg = arg;
       cb.call = c;
       current_call = NULL;
-      rb_thread_call_with_gvl (callback_with_gvl, &cb);
+      if (c->nogvl)
+        rb_thread_call_with_gvl (callback_with_gvl, &cb);
+      else
+        callback_with_gvl (&cb);
       current_call = c;
       return c->state ? -1 : 0;
     }

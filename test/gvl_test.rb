@@ -142,6 +142,31 @@ describe "GVL release" do
     end
   end
 
+  it "protects callbacks of a call that keeps the GVL" do
+    pending = GPGME::Ctx.new
+    err = GPGME::gpgme_op_export_start(pending, KEYS.first[:sha], 0,
+                                       GPGME::Data.new)
+    assert_nil GPGME::error_to_exception(err)
+    begin
+      GPGME::Ctx.new(always_trust: true) do |ctx|
+        keys = ctx.keys(KEYS.first[:sha])
+        fds = Dir.children("/dev/fd").size
+        plain = callback_data(TEXT[:plain]) { raise IOError, "read" }
+        # The exception must come back after the call, not unwind
+        # through libgpgme, which would leave its fds open.
+        assert_raises(IOError) do
+          ctx.encrypt(keys, plain, GPGME::Data.new,
+                      GPGME::ENCRYPT_ALWAYS_TRUST)
+        end
+        assert_equal fds, Dir.children("/dev/fd").size
+      end
+    ensure
+      assert_same pending, GPGME::gpgme_wait(pending, [], 1)
+      pending.release
+    end
+  end
+
+
   it "runs operations from many threads at once" do
     thread_safe = GPGME.thread_safe?
     GPGME.thread_safe = false
