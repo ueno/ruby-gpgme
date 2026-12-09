@@ -282,6 +282,32 @@ describe "GPGME native extension" do
       other.release
     end
 
+    it "can be released after a callback keeps raising" do
+      reset = Class.new(StandardError)
+      calls = 0
+      callbacks = Object.new
+      callbacks.define_singleton_method(:read) do |_hook, _length|
+        calls += 1
+        raise reset if calls > 1
+        "-----BEGIN PGP MESSAGE-----\n\nhQEMA"
+      end
+      ctx = GPGME::Ctx.new
+      err = GPGME::gpgme_op_decrypt_start(ctx, GPGME::Data.from_callbacks(callbacks),
+                                          GPGME::Data.new)
+      assert_nil GPGME::error_to_exception(err)
+      assert_raises(reset) { GPGME::gpgme_wait(ctx, [], 1) }
+
+      # The read callback would raise again, but gpgme_release doesn't
+      # run it.
+      calls_before = calls
+      ctx.release
+      assert_equal calls_before, calls
+
+      other = GPGME::Ctx.new
+      3.times { assert_nil GPGME::gpgme_wait(other, [], 0) }
+      other.release
+    end
+
     it "are not freed by GC until gpgme_wait returns them" do
       refs = ObjectSpace::WeakMap.new
       key = Object.new

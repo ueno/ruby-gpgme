@@ -200,6 +200,66 @@ static VALUE pending_ctxs;
    which must not collect another operation from inside the loop.  */
 static int in_wait;
 
+/* While gpgme_release collects a pending operation, the hook values of
+   the context's callbacks: its passphrase, status, progress and edit
+   callback arrays, and the callback arrays of its data objects.  Those
+   callbacks fail without running Ruby code, so a callback that keeps
+   raising can't stop the context from being released.  libgpgme then
+   ends the operation with an error.  The arrays are pinned by the
+   context and its data, which are alive throughout.  */
+#define MUTED_HOOKS_MAX 8
+static VALUE muted_hooks[MUTED_HOOKS_MAX];
+static int nmuted_hooks;
+
+static int
+hook_muted (VALUE hook)
+{
+  int i;
+
+  for (i = 0; i < nmuted_hooks; i++)
+    if (muted_hooks[i] == hook)
+      return 1;
+  return 0;
+}
+
+static void
+mute_hook (VALUE hook)
+{
+  if (!NIL_P(hook) && nmuted_hooks < MUTED_HOOKS_MAX)
+    muted_hooks[nmuted_hooks++] = hook;
+}
+
+static const rb_data_type_t gpgme_data_type;
+
+/* Mute the callbacks of CTX and of the data objects of its operation.  */
+static void
+mute_ctx_hooks (gpgme_ctx_t ctx)
+{
+  st_data_t refs, data_refs;
+  VALUE vargs;
+  long i;
+
+  nmuted_hooks = 0;
+  if (!st_lookup (owner_refs, (st_data_t)ctx, &refs))
+    return;
+  for (i = CTX_REF_PASSPHRASE_CB; i <= CTX_REF_EDIT_CB; i++)
+    mute_hook (rb_ary_entry ((VALUE)refs, i));
+  vargs = rb_ary_entry ((VALUE)refs, CTX_REF_OP_ARGS);
+  if (!RB_TYPE_P(vargs, T_ARRAY))
+    return;
+  for (i = 0; i < RARRAY_LEN(vargs); i++)
+    {
+      VALUE vdh = RARRAY_AREF(vargs, i);
+      void *dh;
+
+      if (!rb_typeddata_is_kind_of (vdh, &gpgme_data_type))
+        continue;
+      dh = RTYPEDDATA_DATA(vdh);
+      if (dh && st_lookup (owner_refs, (st_data_t)dh, &data_refs))
+        mute_hook (rb_ary_entry ((VALUE)data_refs, DATA_REF_CBS));
+    }
+}
+
 static struct ctx_entry *
 ctx_entry_lookup (gpgme_ctx_t ctx)
 {
@@ -300,6 +360,13 @@ wait_call (gpgme_ctx_t ctx, gpgme_error_t *status, int hang)
 }
 
 static VALUE
+unmute_hooks (VALUE arg)
+{
+  nmuted_hooks = 0;
+  return Qnil;
+}
+
+static VALUE
 ctx_collect_pending_body (VALUE arg)
 {
   gpgme_ctx_t ctx = (gpgme_ctx_t)arg;
@@ -324,9 +391,10 @@ ctx_collect_pending_body (VALUE arg)
 }
 
 /* Take CTX off libgpgme's global lists before it is freed.  A finished
-   operation is collected, and a running one is canceled first.  If a
-   callback raises from gpgme_wait, CTX stays alive and listed, so
-   gpgme_release can be called again.  */
+   operation is collected, and a running one is canceled first.  The
+   context's own callbacks are muted meanwhile.  A callback of another
+   context's operation can still raise from gpgme_wait, and then CTX
+   stays alive and listed, so gpgme_release can be called again.  */
 static void
 ctx_collect_pending (gpgme_ctx_t ctx)
 {
@@ -344,7 +412,8 @@ ctx_collect_pending (gpgme_ctx_t ctx)
   if (in_wait)
     rb_raise (rb_eRuntimeError,
               "can't release a ctx with a pending operation in gpgme_wait");
-  ctx_collect_pending_body ((VALUE)ctx);
+  mute_ctx_hooks (ctx);
+  rb_ensure (ctx_collect_pending_body, (VALUE)ctx, unmute_hooks, Qnil);
 }
 
 /* TypedData type definitions for Ruby 3.x compatibility */
@@ -702,10 +771,22 @@ rb_s_gpgme_data_new_from_fd (VALUE dummy, VALUE rdh, VALUE vfd)
   return LONG2NUM(err);
 }
 
+#ifdef ECANCELED
+#define MUTED_ERRNO ECANCELED
+#else
+#define MUTED_ERRNO EIO
+#endif
+
 static ssize_t
 read_cb (void *handle, void *buffer, size_t size)
 {
   VALUE vcb = (VALUE)handle, vcbs, vhook_value, vbuffer;
+
+  if (hook_muted (vcb))
+    {
+      errno = MUTED_ERRNO;
+      return -1;
+    }
 
   vcbs = rb_ary_entry (vcb, 0);
   vhook_value = rb_ary_entry (vcb, 1);
@@ -731,6 +812,12 @@ write_cb (void *handle, const void *buffer, size_t size)
   VALUE vcb = (VALUE)handle, vcbs, vhook_value, vbuffer, vnwrite;
   rb_encoding *enc;
   long nwrite;
+
+  if (hook_muted (vcb))
+    {
+      errno = MUTED_ERRNO;
+      return -1;
+    }
 
   vcbs = rb_ary_entry (vcb, 0);
   vhook_value = rb_ary_entry (vcb, 1);
@@ -769,6 +856,12 @@ seek_cb (void *handle, off_t offset, int whence)
 {
   VALUE vcb = (VALUE)handle, vcbs, vhook_value, vpos;
   ID id_seek = rb_intern ("seek");
+
+  if (hook_muted (vcb))
+    {
+      errno = MUTED_ERRNO;
+      return -1;
+    }
 
   vcbs = rb_ary_entry (vcb, 0);
   vhook_value = rb_ary_entry (vcb, 1);
@@ -1199,6 +1292,9 @@ passphrase_cb (void *hook, const char *uid_hint, const char *passphrase_info,
 {
   VALUE vcb = (VALUE)hook, vpassfunc, vhook_value;
 
+  if (hook_muted (vcb))
+    return gpgme_error (GPG_ERR_CANCELED);
+
   vpassfunc = rb_ary_entry (vcb, 0);
   vhook_value = rb_ary_entry (vcb, 1);
 
@@ -1262,6 +1358,9 @@ status_cb (void *hook, const char *keyword, const char *args)
 {
   VALUE vcb = (VALUE)hook, vstatusfunc, vhook_value;
 
+  if (hook_muted (vcb))
+    return gpgme_error (GPG_ERR_CANCELED);
+
   vstatusfunc = rb_ary_entry (vcb, 0);
   vhook_value = rb_ary_entry (vcb, 1);
 
@@ -1308,6 +1407,9 @@ static void
 progress_cb (void *hook, const char *what, int type, int current, int total)
 {
   VALUE vcb = (VALUE)hook, vprogfunc, vhook_value;
+
+  if (hook_muted (vcb))
+    return;
 
   vprogfunc = rb_ary_entry (vcb, 0);
   vhook_value = rb_ary_entry (vcb, 1);
@@ -2297,6 +2399,9 @@ edit_cb_shim (void *hook, const char *keyword, const char *args, int fd)
   VALUE vcb = (VALUE) hook, veditfunc, vhook_value;
   gpgme_status_code_t status;
 
+  if (hook_muted (vcb))
+    return gpgme_error (GPG_ERR_CANCELED);
+
   veditfunc = rb_ary_entry (vcb, 0);
   vhook_value = rb_ary_entry (vcb, 1);
 
@@ -2445,6 +2550,8 @@ edit_cb (void *hook, gpgme_status_code_t status, const char *args, int fd)
 {
   VALUE vcb = (VALUE)hook, veditfunc, vhook_value;
 
+  if (hook_muted (vcb))
+    return gpgme_error (GPG_ERR_CANCELED);
 
   veditfunc = rb_ary_entry (vcb, 0);
   vhook_value = rb_ary_entry (vcb, 1);
