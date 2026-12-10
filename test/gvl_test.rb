@@ -1,6 +1,7 @@
 # -*- encoding: utf-8 -*-
 require 'test_helper'
 require 'stringio'
+require 'tmpdir'
 
 # Blocking libgpgme calls run without the GVL.  These tests check that
 # other threads keep running, that callbacks still work and raise, and
@@ -572,6 +573,71 @@ describe "GVL release" do
       end
       thread.join
       assert_equal :ok, result
+    end
+  end
+
+  describe "a key listing" do
+    # gpgme_op_keylist_next fetches 16 keys per call without the GVL.
+    # Yield a context whose home directory holds 40 public keys, which
+    # takes three calls.
+    def with_many_keys
+      engine = GPGME::Engine.info.find { |e| e.protocol == GPGME::PROTOCOL_OpenPGP }
+      keys = File.binread(File.expand_path('files/many_keys_pub.gpg', __dir__))
+      Dir.mktmpdir do |home|
+        GPGME::Ctx.new do |ctx|
+          GPGME::gpgme_ctx_set_engine_info(ctx, GPGME::PROTOCOL_OpenPGP,
+                                           engine.file_name, home)
+          ctx.import_keys(GPGME::Data.new(keys))
+          yield ctx
+        end
+      end
+    end
+
+    def emails
+      (1..40).map { |i| format('batch%02d@example.com', i) }
+    end
+
+    it "returns every key once" do
+      with_many_keys do |ctx|
+        assert_equal emails, ctx.keys.map(&:email).sort
+      end
+    end
+
+    it "returns the end of the listing again when asked again" do
+      with_many_keys do |ctx|
+        ctx.keylist_start
+        40.times { ctx.keylist_next }
+        2.times { assert_raises(EOFError) { ctx.keylist_next } }
+        ctx.keylist_end
+      end
+    end
+
+    it "drops the keys it fetched ahead when another listing starts" do
+      with_many_keys do |ctx|
+        ctx.keylist_start
+        3.times { ctx.keylist_next }
+        ctx.keylist_end
+        assert_equal ['batch07@example.com'],
+                     ctx.keys('batch07@example.com').map(&:email)
+
+        # The same without ending the first listing.
+        ctx.keylist_start
+        ctx.keylist_next
+        assert_equal ['batch23@example.com'],
+                     ctx.keys('batch23@example.com').map(&:email)
+        assert_equal emails, ctx.keys.map(&:email).sort
+      end
+    end
+
+    it "goes on after gpgme_get_key on the same context" do
+      with_many_keys do |ctx|
+        seen = []
+        ctx.each_key do |key|
+          seen << key.email
+          assert_equal key.fingerprint, ctx.get_key(key.fingerprint).fingerprint
+        end
+        assert_equal emails, seen.sort
+      end
     end
   end
 

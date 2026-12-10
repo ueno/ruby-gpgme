@@ -185,6 +185,12 @@ owner_refs_delete (void *owner)
    when the object is freed and updated when GC.compact moves it.  */
 static st_table *ctx_objects;
 
+/* How many keys of a key listing one call fetches.  Each call without
+   the GVL has to take it back, and while another thread runs Ruby code
+   that can wait a whole time slice.  A call per key would make a long
+   listing wait that often.  */
+#define KEYLIST_BATCH 16
+
 /* What ctx_objects stores for each libgpgme context.  It is allocated
    separately, so GC.compact can update OBJECT without changing the
    table.  Changing the table would allocate, which is not allowed
@@ -194,6 +200,14 @@ struct ctx_entry
   VALUE object;                 /* The GPGME::Ctx object.  */
   long pending;                 /* Times the context is in libgpgme's
                                    global lists, see pending_ctxs.  */
+
+  /* Keys of a key listing that gpgme_op_keylist_next fetched ahead,
+     see call_op_keylist_next.  */
+  gpgme_key_t keys[KEYLIST_BATCH];
+  int nkeys;                    /* Keys fetched.  */
+  int next_key;                 /* The first one not returned yet.  */
+  gpgme_error_t keylist_err;    /* What ended the batch.  It is returned
+                                   after the keys.  */
 };
 
 /* Contexts that libgpgme's global event loop still lists, mapped from
@@ -328,6 +342,16 @@ ctx_entry_lookup (gpgme_ctx_t ctx)
   if (st_lookup (ctx_objects, (st_data_t)ctx, &value))
     return (struct ctx_entry *)value;
   return NULL;
+}
+
+/* Drop the keys that a key listing fetched ahead and didn't return.  */
+static void
+keylist_batch_clear (struct ctx_entry *entry)
+{
+  while (entry->next_key < entry->nkeys)
+    gpgme_key_unref (entry->keys[entry->next_key++]);
+  entry->nkeys = entry->next_key = 0;
+  entry->keylist_err = 0;
 }
 
 /* Prepare to start an asynchronous operation on CTX.  Call it right
@@ -527,7 +551,10 @@ gpgme_ctx_free(void *ptr)
       st_data_t key = (st_data_t)ptr, value;
 
       if (st_delete (ctx_objects, &key, &value))
-        xfree ((struct ctx_entry *)value);
+        {
+          keylist_batch_clear ((struct ctx_entry *)value);
+          xfree ((struct ctx_entry *)value);
+        }
       busy_object_delete (ptr);
       owner_refs_delete (ptr);
       gpgme_release((gpgme_ctx_t)ptr);
@@ -703,6 +730,8 @@ struct gpgme_call
   int marked;                   /* How many of them are marked.  */
   st_data_t fiber;              /* Object ID of the calling fiber.  */
   int keep_gvl;                 /* Never release the GVL for the call.  */
+  int keylist;                  /* The call leaves a key listing of the
+                                   context as it is.  */
   int ran;                      /* libgpgme made the call.  */
   int nogvl;                    /* The call runs without the GVL.  */
   int done;                     /* The caller gets the results.  */
@@ -1010,6 +1039,15 @@ gpgme_call_run (gpgme_call_t *c)
                   c->busy[i] == c->ctx ? "GPGME::Ctx" : "GPGME::Data",
                   owner == fiber ? "a running call" : "another thread");
       }
+  /* Every other operation on the context ends its key listing, so the
+     keys fetched ahead are stale.  */
+  if (c->ctx && !c->keylist)
+    {
+      struct ctx_entry *entry = ctx_entry_lookup (c->ctx);
+
+      if (entry)
+        keylist_batch_clear (entry);
+    }
   /* gpgme_call_body calls op_prepare and marks the objects busy.  Only
      after the busy check: a start from a callback, on the context of
      the running call, must not touch that call's pending entry.  If it
@@ -1706,6 +1744,9 @@ rb_s_gpgme_new (VALUE dummy, VALUE rctx)
   RTYPEDDATA_DATA(vctx) = ctx;
   args.entry->object = vctx;
   args.entry->pending = 0;
+  args.entry->nkeys = 0;
+  args.entry->next_key = 0;
+  args.entry->keylist_err = 0;
 
   /* st_insert raises NoMemoryError if it can't grow the table.  The
      wrapper already owns the context and frees it, but the entry is
@@ -2274,8 +2315,30 @@ GPGME_CALL(op_keylist_start,
            gpgme_op_keylist_start (c->ctx, c->str, (int)c->u[0]))
 GPGME_CALL(op_keylist_ext_start,
            gpgme_op_keylist_ext_start (c->ctx, c->strv, (int)c->u[0], 0))
-GPGME_CALL(op_keylist_next, gpgme_op_keylist_next (c->ctx, &c->key))
 GPGME_CALL(op_keylist_end, gpgme_op_keylist_end (c->ctx))
+
+/* Fetch keys of a key listing into the context's entry, until the
+   batch is full or libgpgme returns an error, which is GPG_ERR_EOF at
+   the end of the listing.  The context is busy, so no other thread
+   uses the entry's batch meanwhile.  */
+static void
+call_op_keylist_next (gpgme_call_t *c)
+{
+  struct ctx_entry *entry = c->p[0];
+
+  while (entry->nkeys < KEYLIST_BATCH)
+    {
+      gpgme_error_t err = gpgme_op_keylist_next (c->ctx,
+                                                 &entry->keys[entry->nkeys]);
+
+      if (err)
+        {
+          entry->keylist_err = err;
+          break;
+        }
+      entry->nkeys++;
+    }
+}
 GPGME_CALL(get_key, gpgme_get_key (c->ctx, c->str, &c->key, (int)c->u[0]))
 GPGME_CALL(op_genkey,
            gpgme_op_genkey (c->ctx, c->str, c->p[0], c->p[1]))
@@ -2549,8 +2612,8 @@ static VALUE
 rb_s_gpgme_op_keylist_next (VALUE dummy, VALUE vctx, VALUE rkey)
 {
   gpgme_ctx_t ctx;
-  gpgme_key_t key;
-  gpgme_error_t err;
+  struct ctx_entry *entry;
+  gpgme_error_t err = 0;
   gpgme_call_t c;
 
   Check_Type (rkey, T_ARRAY);
@@ -2559,15 +2622,32 @@ rb_s_gpgme_op_keylist_next (VALUE dummy, VALUE vctx, VALUE rkey)
   UNWRAP_GPGME_CTX(vctx, ctx);
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
+  entry = ctx_entry_lookup (ctx);
 
-  gpgme_call_init (&c, call_op_keylist_next, ctx);
-  err = gpgme_call_run (&c);
-  key = c.key;
-  if (gpgme_err_code(err) == GPG_ERR_NO_ERROR)
+  /* Fetch the next batch once every key of the last one was returned,
+     and the error that ended it.  */
+  if (entry->next_key == entry->nkeys && !entry->keylist_err)
     {
+      entry->nkeys = entry->next_key = 0;
+      gpgme_call_init (&c, call_op_keylist_next, ctx);
+      c.p[0] = entry;
+      c.keylist = 1;
+      gpgme_call_run (&c);
+    }
+  if (entry->next_key < entry->nkeys)
+    {
+      gpgme_key_t key = entry->keys[entry->next_key];
+      /* If this raises, the batch still owns the key.  */
       VALUE vkey = WRAP_GPGME_KEY(key);
+
+      entry->next_key++;
       save_gpgme_key_attrs (vkey, key);
       rb_ary_store (rkey, 0, vkey);
+    }
+  else
+    {
+      err = entry->keylist_err;
+      entry->keylist_err = 0;
     }
 
   RB_GC_GUARD(vctx);
@@ -2589,6 +2669,8 @@ rb_s_gpgme_op_keylist_end (VALUE dummy, VALUE vctx)
     rb_raise (rb_eArgError, "released ctx");
 
   gpgme_call_init (&c, call_op_keylist_end, ctx);
+  /* This only resets the context and never waits for gpg.  */
+  c.keep_gvl = 1;
   err = gpgme_call_run (&c);
   RESET_KEYLIST_IN_PROGRESS(vctx);
   return LONG2NUM(err);
@@ -2611,6 +2693,8 @@ rb_s_gpgme_get_key (VALUE dummy, VALUE vctx, VALUE vfpr, VALUE rkey,
   if (!ctx)
     rb_raise (rb_eArgError, "released ctx");
   gpgme_call_init (&c, call_get_key, ctx);
+  /* gpgme_get_key lists in a context of its own.  */
+  c.keylist = 1;
   c.u[0] = secret;
   gpgme_call_str (&c, vfpr);
   err = gpgme_call_run (&c);
@@ -3717,6 +3801,9 @@ rb_s_gpgme_op_trustlist_next (VALUE dummy, VALUE vctx, VALUE ritem)
     rb_raise (rb_eArgError, "released ctx");
 
   gpgme_call_init (&c, call_op_trustlist_next, ctx);
+  /* A call per item without the GVL would have to take it back for
+     each one, see KEYLIST_BATCH.  */
+  c.keep_gvl = 1;
   err = gpgme_call_run (&c);
   item = c.item;
   if (gpgme_err_code(err) == GPG_ERR_NO_ERROR)
@@ -3749,6 +3836,8 @@ rb_s_gpgme_op_trustlist_end (VALUE dummy, VALUE vctx)
     rb_raise (rb_eArgError, "released ctx");
 
   gpgme_call_init (&c, call_op_trustlist_end, ctx);
+  /* This only resets the context and never waits for gpg.  */
+  c.keep_gvl = 1;
   err = gpgme_call_run (&c);
   return LONG2NUM(err);
 }
