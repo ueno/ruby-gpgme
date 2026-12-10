@@ -437,6 +437,8 @@ describe "GVL release" do
   end
 
   it "handles Thread#raise in a callback after another callback raised" do
+    # The raise has to arrive while the operation still runs.
+    skip "timing is meaningless under GC.stress" if GC.stress
     first = Class.new(StandardError)
     later = Class.new(StandardError)
     keys = GPGME::Key.find(:public, KEYS.first[:sha])
@@ -475,6 +477,8 @@ describe "GVL release" do
   end
 
   it "raises a later exception after a callback threw" do
+    # The raise has to arrive while the operation still runs.
+    skip "timing is meaningless under GC.stress" if GC.stress
     later = Class.new(StandardError)
     keys = GPGME::Key.find(:public, KEYS.first[:sha])
     plain = GPGME::Data.new(Random.new(1).bytes(32 << 20))
