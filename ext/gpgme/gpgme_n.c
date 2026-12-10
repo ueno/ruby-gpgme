@@ -230,6 +230,17 @@ static VALUE pending_ctxs;
    changes with the GVL held.  */
 static long async_ops;
 
+/* Zero if GPGME.release_gvl = false turned the GVL release off.
+
+   While a call runs without the GVL, another thread can fork or spawn
+   a process.  libgpgme keeps the pipe ends meant for gpg open, and not
+   close-on-exec, until it has started gpg.  A process started in that
+   moment inherits them, and the call then sees no end of file until
+   that process exits.  With the GVL held, no Ruby thread can start a
+   process during the call.  libgpgme has to fix this, so applications
+   that start processes from other threads can turn the release off.  */
+static int release_gvl = 1;
+
 /* Nonzero while libgpgme's gpgme_wait runs.  It can run Ruby callbacks,
    which must not collect another operation from inside the loop.  */
 static int in_wait;
@@ -970,7 +981,7 @@ gpgme_call_body (VALUE arg)
   /* A start keeps the GVL even with nothing pending.  It only starts
      gpg, and once libgpgme lists its context, a gpgme_wait on another
      thread could do that context's I/O while the start still runs.  */
-  if (async_ops == 0 && !c->async && !c->keep_gvl)
+  if (release_gvl && async_ops == 0 && !c->async && !c->keep_gvl)
     /* This handles pending interrupts before and after the call, and
        either can raise.  */
     rb_thread_call_without_gvl (gpgme_call_nogvl, c, NULL, NULL);
@@ -1171,6 +1182,38 @@ callback_run (VALUE (*fn) (VALUE), void *arg)
      code that called.  */
   fn ((VALUE)arg);
   return 0;
+}
+
+/*
+ * call-seq:
+ *   GPGME.release_gvl = boolean
+ *
+ * Turn the release of the GVL during blocking calls on or off.  It is
+ * on by default.  Turn it off if other threads start child processes
+ * while GPGME runs, see the README.
+ */
+static VALUE
+rb_s_set_release_gvl (VALUE dummy, VALUE vrelease)
+{
+  release_gvl = RTEST(vrelease);
+  return vrelease;
+}
+
+/*
+ * call-seq:
+ *   GPGME.release_gvl? -> true or false
+ *
+ * Whether blocking calls release the GVL.  This is false if the
+ * extension was built without thread-local storage.
+ */
+static VALUE
+rb_s_release_gvl_p (VALUE dummy)
+{
+#ifdef RUBY_GPGME_RELEASE_GVL
+  return release_gvl ? Qtrue : Qfalse;
+#else
+  return Qfalse;
+#endif
 }
 
 /* Return a String for the result field STR, or nil if libgpgme left it
@@ -4712,6 +4755,10 @@ Init_gpgme_n (void)
   rb_define_module_function (mGPGME, "gpgme_get_dirinfo",
                              rb_s_gpgme_get_dirinfo, 1);
 #endif
+  rb_define_singleton_method (mGPGME, "release_gvl=",
+                              rb_s_set_release_gvl, 1);
+  rb_define_singleton_method (mGPGME, "release_gvl?",
+                              rb_s_release_gvl_p, 0);
   rb_define_module_function (mGPGME, "gpgme_check_version",
                              rb_s_gpgme_check_version, 1);
   rb_define_module_function (mGPGME, "gpgme_engine_check_version",

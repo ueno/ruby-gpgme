@@ -188,6 +188,19 @@ A `GPGME::Ctx` or `GPGME::Data` object can only be used by one thread at
 a time. Using it from another thread while an operation runs raises
 `ThreadError`.
 
+While a call runs without the GVL, another thread can start a child
+process. libgpgme's pipes to gpg stay open in the Ruby process until gpg
+has started, and a child started in that moment inherits them. The
+GPGME call then can't finish until that child exits. To keep the pipes
+out of the child, pass `close_others: true` to `Process.spawn`, `system`
+or `IO.popen`. A `fork` without `exec` always copies them. If other
+threads in your application start processes and you can't change how,
+make GPGME keep the GVL as before:
+
+```ruby
+GPGME.release_gvl = false
+```
+
 The low-level asynchronous functions (`gpgme_op_*_start` and
 `gpgme_wait`) keep the GVL. While an asynchronous operation is pending,
 until `gpgme_wait` returns its context or the context is released, every

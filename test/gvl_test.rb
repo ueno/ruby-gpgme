@@ -118,6 +118,22 @@ describe "GVL release" do
     end
   end
 
+  it "keeps the GVL when GPGME.release_gvl is off" do
+    assert GPGME.release_gvl?
+    GPGME.release_gvl = false
+    begin
+      refute GPGME.release_gvl?
+      with_slow_gpg do |ctx|
+        ticks = ticks_during do
+          ctx.import_keys(GPGME::Data.new(KEYS.first[:public]))
+        end
+        assert_operator ticks, :<, 20
+      end
+    ensure
+      GPGME.release_gvl = true
+    end
+  end
+
   it "keeps the GVL for data that uses Ruby callbacks" do
     # libgpgme reads such data a few kilobytes at a time.  Without the
     # GVL, every read would have to wait for it.
