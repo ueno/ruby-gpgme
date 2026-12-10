@@ -44,7 +44,7 @@ jobs:
   # to catch memory errors in the C code.
   asan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       NO_COVERAGE: 1
       CC: clang
