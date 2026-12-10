@@ -282,7 +282,8 @@ check_not_busy (const void *ptr, const char *what)
 
   if (ptr && st_lookup (busy_objects, (st_data_t)ptr, &owner)
       && owner != current_fiber_id ())
-    rb_raise (rb_eThreadError, "%s is in use by another thread", what);
+    rb_raise (rb_eThreadError, "%s is in use by another thread or fiber",
+              what);
 }
 
 /* While gpgme_release collects a pending operation, the hook values of
@@ -1048,7 +1049,8 @@ gpgme_call_run (gpgme_call_t *c)
         gpgme_call_free (c);
         rb_raise (rb_eThreadError, "%s is in use by %s",
                   c->busy[i] == c->ctx ? "GPGME::Ctx" : "GPGME::Data",
-                  owner == fiber ? "a running call" : "another thread");
+                  owner == fiber ? "a running call"
+                  : "another thread or fiber");
       }
   /* Every other operation on the context ends its key listing, so the
      keys fetched ahead are stale.  */

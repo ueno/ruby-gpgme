@@ -172,7 +172,9 @@ Thread.new { crypto.encrypt(plain, recipients: 'alice@example.com') }.value
 
 Callbacks (passphrase, progress, status, edit and data callbacks) take
 the GVL back to run. An exception raised in a callback stops the
-operation and is raised again from the GPGME call.
+operation and is raised again from the GPGME call. libgpgme ignores the
+result of a progress callback, so an exception raised there is raised
+again only once the operation is done.
 
 A call keeps the GVL if one of its `GPGME::Data` objects reads or writes
 through Ruby callbacks. That includes data made from an `IO` or a
