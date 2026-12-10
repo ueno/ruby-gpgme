@@ -700,7 +700,8 @@ struct gpgme_call
 
   void *busy[6];
   int nbusy;
-  int marked;
+  int marked;                   /* How many of them are marked.  */
+  st_data_t fiber;              /* Object ID of the calling fiber.  */
   int ran;                      /* libgpgme made the call.  */
   int nogvl;                    /* The call runs without the GVL.  */
   int done;                     /* The caller gets the results.  */
@@ -876,13 +877,12 @@ gpgme_call_ensure (VALUE arg)
   gpgme_call_t *c = (gpgme_call_t *)arg;
   int i;
 
-  if (c->marked)
-    for (i = 0; i < c->nbusy; i++)
-      {
-        st_data_t key = (st_data_t)c->busy[i];
+  for (i = 0; i < c->marked; i++)
+    {
+      st_data_t key = (st_data_t)c->busy[i];
 
-        st_delete (busy_objects, &key, NULL);
-      }
+      st_delete (busy_objects, &key, NULL);
+    }
   gpgme_call_free (c);
   /* Thread#raise or Thread#kill can be handled right after the call,
      before the caller wraps its results.  */
@@ -912,6 +912,16 @@ static VALUE
 gpgme_call_body (VALUE arg)
 {
   gpgme_call_t *c = (gpgme_call_t *)arg;
+
+  /* Only NoMemoryError can raise from these, and gpgme_call_ensure
+     then removes the marks made so far and calls op_finish.  */
+  if (c->async)
+    op_prepare (c->ctx, c->vctx);
+  while (c->marked < c->nbusy)
+    {
+      st_insert (busy_objects, (st_data_t)c->busy[c->marked], c->fiber);
+      c->marked++;
+    }
 
 #ifdef RUBY_GPGME_RELEASE_GVL
   /* A start keeps the GVL even with nothing pending.  It only starts
@@ -986,17 +996,12 @@ gpgme_call_run (gpgme_call_t *c)
                   c->busy[i] == c->ctx ? "GPGME::Ctx" : "GPGME::Data",
                   owner == fiber ? "a running call" : "another thread");
       }
-  /* Only after the busy check: a start from a callback, on the context
-     of the running call, must not touch that call's pending entry.  If
-     it did, op_finish would drop the entry for the refused start, and
-     the outer start would leave its context unprotected.  Only
-     NoMemoryError can raise from here, and gpgme_call_ensure calls
-     op_finish.  */
-  if (c->async)
-    op_prepare (c->ctx, c->vctx);
-  for (i = 0; i < c->nbusy; i++)
-    st_insert (busy_objects, (st_data_t)c->busy[i], fiber);
-  c->marked = 1;
+  /* gpgme_call_body calls op_prepare and marks the objects busy.  Only
+     after the busy check: a start from a callback, on the context of
+     the running call, must not touch that call's pending entry.  If it
+     did, op_finish would drop the entry for the refused start, and the
+     outer start would leave its context unprotected.  */
+  c->fiber = fiber;
 
   rb_ensure (gpgme_call_body, (VALUE)c, gpgme_call_ensure, (VALUE)c);
 
