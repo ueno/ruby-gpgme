@@ -174,6 +174,16 @@ Callbacks (passphrase, progress, status, edit and data callbacks) take
 the GVL back to run. An exception raised in a callback stops the
 operation and is raised again from the GPGME call.
 
+A call keeps the GVL if one of its `GPGME::Data` objects reads or writes
+through Ruby callbacks. That includes data made from an `IO` or a
+`File`. libgpgme moves such data a few kilobytes at a time, and taking
+the GVL back for each piece is slow while other threads are busy. Pass
+a `String` to let other threads run:
+
+```ruby
+crypto.encrypt(File.binread('message.txt'), recipients: 'alice@example.com')
+```
+
 A `GPGME::Ctx` or `GPGME::Data` object can only be used by one thread at
 a time. Using it from another thread while an operation runs raises
 `ThreadError`.

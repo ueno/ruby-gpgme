@@ -702,6 +702,7 @@ struct gpgme_call
   int nbusy;
   int marked;                   /* How many of them are marked.  */
   st_data_t fiber;              /* Object ID of the calling fiber.  */
+  int keep_gvl;                 /* Never release the GVL for the call.  */
   int ran;                      /* libgpgme made the call.  */
   int nogvl;                    /* The call runs without the GVL.  */
   int done;                     /* The caller gets the results.  */
@@ -735,12 +736,25 @@ gpgme_call_init (gpgme_call_t *c, void (*fn) (gpgme_call_t *),
     c->busy[c->nbusy++] = ctx;
 }
 
-/* Mark the data object DH busy during the call.  */
+/* Mark the data object DH busy during the call.
+
+   If DH reads and writes through Ruby callbacks, the call keeps the
+   GVL.  libgpgme moves such data a few kilobytes at a time, and each
+   callback would have to take the GVL back.  While another thread runs
+   Ruby code, that can wait a whole time slice, about 100 ms, so a call
+   with thousands of callbacks would take minutes.  */
 static void
 gpgme_call_use (gpgme_call_t *c, gpgme_data_t dh)
 {
-  if (dh && c->nbusy < (int)(sizeof c->busy / sizeof c->busy[0]))
+  st_data_t refs;
+
+  if (!dh)
+    return;
+  if (c->nbusy < (int)(sizeof c->busy / sizeof c->busy[0]))
     c->busy[c->nbusy++] = dh;
+  if (st_lookup (owner_refs, (st_data_t)dh, &refs)
+      && !NIL_P(rb_ary_entry ((VALUE)refs, DATA_REF_CBS)))
+    c->keep_gvl = 1;
 }
 
 /* Copy the string VSTR for the call.  VSTR must already be a String,
@@ -927,7 +941,7 @@ gpgme_call_body (VALUE arg)
   /* A start keeps the GVL even with nothing pending.  It only starts
      gpg, and once libgpgme lists its context, a gpgme_wait on another
      thread could do that context's I/O while the start still runs.  */
-  if (async_ops == 0 && !c->async)
+  if (async_ops == 0 && !c->async && !c->keep_gvl)
     /* This handles pending interrupts before and after the call, and
        either can raise.  */
     rb_thread_call_without_gvl (gpgme_call_nogvl, c, NULL, NULL);

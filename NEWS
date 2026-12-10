@@ -4,6 +4,8 @@ Unreleased
   keep running while gpg works (#224)
   * Callbacks take the GVL back, and an exception raised in a callback
     is raised again from the GPGME call
+  * A call keeps the GVL if its data reads or writes through Ruby
+    callbacks, as data made from an IO does
   * Using a Ctx or Data object from another thread while an operation
     runs raises ThreadError
   * With GPGME.thread_safe = false, operations from several threads run

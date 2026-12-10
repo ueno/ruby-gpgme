@@ -71,6 +71,23 @@ describe "GVL release" do
     GPGME::Data.from_callbacks(callbacks)
   end
 
+  # Encrypt TEXT and return the ciphertext, calling the block for every
+  # status line gpg writes.  The data is in memory, so unlike a call
+  # with callback_data, this one runs without the GVL and its callbacks
+  # have to take it back.
+  def encrypt_with_status_hook(text, &block)
+    keys = GPGME::Key.find(:public, KEYS.first[:sha])
+    hook = lambda { |_hook, _keyword, _args| block.call }
+    GPGME::Ctx.new(always_trust: true, status_callback: hook) do |ctx|
+      # Send every status line to the callback.
+      GPGME::gpgme_set_ctx_flag(ctx, "full-status", "1")
+      cipher = GPGME::Data.new
+      ctx.encrypt(keys, GPGME::Data.new(text), cipher,
+                  GPGME::ENCRYPT_ALWAYS_TRUST)
+      cipher.to_s
+    end
+  end
+
   it "lets other threads run during encrypt and sign" do
     keys = GPGME::Key.find(:public, KEYS.first[:sha])
     with_slow_gpg do |ctx|
@@ -98,6 +115,21 @@ describe "GVL release" do
       end
       assert_operator ticks, :>=, 20
     end
+  end
+
+  it "keeps the GVL for data that uses Ruby callbacks" do
+    # libgpgme reads such data a few kilobytes at a time.  Without the
+    # GVL, every read would have to wait for it.
+    keys = GPGME::Key.find(:public, KEYS.first[:sha])
+    reads = 0
+    with_slow_gpg do |ctx|
+      ticks = ticks_during do
+        ctx.encrypt(keys, callback_data(TEXT[:plain]) { reads += 1 },
+                    GPGME::Data.new, GPGME::ENCRYPT_ALWAYS_TRUST)
+      end
+      assert_operator ticks, :<, 20
+    end
+    assert_operator reads, :>, 0
   end
 
   it "keeps the GVL while an asynchronous operation is pending" do
@@ -200,10 +232,12 @@ describe "GVL release" do
       crypto = GPGME::Crypto.new(always_trust: true)
       10.times do |i|
         text = "message #{i}"
-        cipher = crypto.encrypt(callback_data(text) { GC.start },
+        cipher = encrypt_with_status_hook(text) { GC.start }
+        assert_equal text, crypto.decrypt(cipher).to_s
+        signed = crypto.encrypt(callback_data(text) { GC.start },
                                 recipients: [KEYS.first[:sha]],
                                 sign: true).to_s
-        assert_equal text, crypto.decrypt(cipher).to_s
+        assert_equal text, crypto.decrypt(signed).to_s
       end
     ensure
       done = true
@@ -241,6 +275,14 @@ describe "GVL release" do
   end
 
   it "supports throw from a callback" do
+    result = catch(:stop) do
+      encrypt_with_status_hook(TEXT[:plain]) { throw :stop, :thrown }
+      :not_thrown
+    end
+    assert_equal :thrown, result
+  end
+
+  it "supports throw from a callback of a call that keeps the GVL" do
     data = callback_data(TEXT[:plain]) { throw :stop, :thrown }
     crypto = GPGME::Crypto.new(always_trust: true)
     result = catch(:stop) do
@@ -276,10 +318,9 @@ describe "GVL release" do
   it "runs a nested operation from a callback" do
     crypto = GPGME::Crypto.new(always_trust: true)
     found = nil
-    data = callback_data(TEXT[:plain]) do
+    cipher = encrypt_with_status_hook(TEXT[:plain]) do
       found ||= GPGME::Key.find(:public, KEYS.last[:sha]).first
     end
-    cipher = crypto.encrypt(data, recipients: KEYS.first[:sha]).to_s
     assert_equal KEYS.last[:sha], found.email
     assert_equal TEXT[:plain], crypto.decrypt(cipher).to_s
   end
@@ -292,18 +333,19 @@ describe "GVL release" do
       crypto = GPGME::Crypto.new(always_trust: true)
       encrypt_in_fiber = lambda do |text|
         paused = false
-        data = callback_data(text) do
-          unless paused
-            paused = true
-            Fiber.yield
+        Fiber.new do
+          encrypt_with_status_hook(text) do
+            unless paused
+              paused = true
+              Fiber.yield
+            end
           end
         end
-        Fiber.new { crypto.encrypt(data, recipients: KEYS.first[:sha]).to_s }
       end
 
       first = encrypt_in_fiber.call("first")
       second = encrypt_in_fiber.call("second")
-      first.resume    # pauses inside its read callback
+      first.resume    # pauses inside its status callback
       second.resume   # starts while the first call is paused
       first_cipher = first.resume
       second_cipher = second.resume
@@ -470,25 +512,20 @@ describe "GVL release" do
       end
     end
     begin
-      keys = GPGME::Key.find(:public, KEYS.first[:sha])
-      GPGME::Ctx.new(always_trust: true) do |ctx|
-        20.times do
-          data = callback_data(TEXT[:plain]) do
-            thrown << true
-            throw :stop, :thrown
-          end
-          result = begin
-            catch(:stop) do
-              ctx.encrypt(keys, data, GPGME::Data.new,
-                          GPGME::ENCRYPT_ALWAYS_TRUST)
-              :not_thrown
+      20.times do
+        result = begin
+          catch(:stop) do
+            encrypt_with_status_hook(TEXT[:plain]) do
+              thrown << true
+              throw :stop, :thrown
             end
-          rescue RuntimeError => e
-            assert_match(/signal handler/, e.message)
-            :thrown
+            :not_thrown
           end
-          assert_equal :thrown, result
+        rescue RuntimeError => e
+          assert_match(/signal handler/, e.message)
+          :thrown
         end
+        assert_equal :thrown, result
       end
     ensure
       done = true
@@ -596,14 +633,19 @@ describe "GVL release" do
         ok = begin
           GPGME.thread_safe = false
           keys = GPGME::Key.find(:public, KEYS.first[:sha])
-          # Each Enumerator pauses a call inside its read callback, and
-          # is never resumed.
-          20.times do
+          # Each Enumerator pauses a call inside a callback, and is
+          # never resumed.  Half the calls run without the GVL, and the
+          # other half keep it for their callback data.
+          20.times do |i|
             enum = Enumerator.new do |y|
-              GPGME::Ctx.new(always_trust: true) do |ctx|
-                data = callback_data(TEXT[:plain]) { y << true }
-                ctx.encrypt(keys, data, GPGME::Data.new,
-                            GPGME::ENCRYPT_ALWAYS_TRUST)
+              if i.even?
+                encrypt_with_status_hook(TEXT[:plain]) { y << true }
+              else
+                GPGME::Ctx.new(always_trust: true) do |ctx|
+                  data = callback_data(TEXT[:plain]) { y << true }
+                  ctx.encrypt(keys, data, GPGME::Data.new,
+                              GPGME::ENCRYPT_ALWAYS_TRUST)
+                end
               end
             end
             enum.next
