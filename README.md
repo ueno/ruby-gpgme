@@ -158,6 +158,68 @@ GPGME provides methods to obtain information about the GPG engine in use:
   GPGME::Engine.home_dir = '/tmp'
   ```
 
+### Threads
+
+Blocking calls into libgpgme, such as encrypting, decrypting, signing,
+verifying, importing and listing keys, release Ruby's Global VM Lock
+(GVL) while gpg works. Other Ruby threads keep running in the meantime.
+A fiber scheduler still blocks if a fiber calls GPGME directly, so move
+the work to a thread:
+
+```ruby
+Thread.new { crypto.encrypt(plain, recipients: 'alice@example.com') }.value
+```
+
+Callbacks (passphrase, progress, status, edit and data callbacks) take
+the GVL back to run. An exception raised in a callback stops the
+operation and is raised again from the GPGME call. libgpgme ignores the
+result of a progress callback, so an exception raised there is raised
+again only once the operation is done.
+
+A call keeps the GVL if one of its `GPGME::Data` objects reads or writes
+through Ruby callbacks. That includes data made from an `IO` or a
+`File`. libgpgme moves such data a few kilobytes at a time, and taking
+the GVL back for each piece is slow while other threads are busy. Pass
+a `String` to let other threads run:
+
+```ruby
+crypto.encrypt(File.binread('message.txt'), recipients: 'alice@example.com')
+```
+
+A `GPGME::Ctx` or `GPGME::Data` object can only be used by one thread at
+a time. Using it from another thread while an operation runs raises
+`ThreadError`.
+
+While a call runs without the GVL, another thread can start a child
+process. libgpgme's pipes to gpg stay open in the Ruby process until gpg
+has started, and a child started in that moment inherits them. The
+GPGME call then can't finish until that child exits. To keep the pipes
+out of the child, pass `close_others: true` to `Process.spawn`, `system`
+or `IO.popen`. A `fork` without `exec` always copies them. If other
+threads in your application start processes and you can't change how,
+make GPGME keep the GVL as before:
+
+```ruby
+GPGME.release_gvl = false
+```
+
+The low-level asynchronous functions (`gpgme_op_*_start` and
+`gpgme_wait`) keep the GVL. While an asynchronous operation is pending,
+until `gpgme_wait` returns its context or the context is released, every
+other call keeps the GVL too. The high-level API never starts
+asynchronous operations.
+
+`GPGME.thread_safe` is on by default. It runs high-level operations one
+at a time through a global lock, so other threads still run but GPGME
+operations don't overlap. Turn it off to run operations in parallel:
+
+```ruby
+GPGME.thread_safe = false
+```
+
+Parallel operations on one keyring can still wait on each other, since
+gpg locks the keyring files.
+
 ### Round Trip Example Using Keychain Keys
 
 Rather than importing keys, you can specify the recipient directly. Example (for IRB/console):
