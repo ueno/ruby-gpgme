@@ -69,6 +69,13 @@ jobs:
             GC.stress = true
             require "./test/native_ext_test"
             require "./test/low_level_test"'
+      - name: Run GVL tests under GC.stress
+        run: |
+          bundle exec ruby -Itest -Ilib -e '
+            require "./test/test_helper"
+            ensure_keys(GPGME::PROTOCOL_OpenPGP)
+            GC.stress = true
+            require "./test/gvl_test"'
       - name: Check for leaks
         env:
           RUBY_FREE_AT_EXIT: 1

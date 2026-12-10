@@ -11,6 +11,7 @@ $LOAD_PATH.unshift(ext_dir, File.join(__dir__, '..', 'lib'))
 require 'gpgme'
 require 'tmpdir'
 require 'fileutils'
+require 'stringio'
 
 ITERATIONS = Integer(ENV.fetch('ITERATIONS', 10))
 THREADS = Integer(ENV.fetch('THREADS', 4))
@@ -95,6 +96,31 @@ ops.each do |name, op|
   op.call
   per_call, gap = with_ticker(ITERATIONS) { op.call }
   puts format('%-18s %s %s', name, ms(per_call), ms(gap))
+end
+
+# A call that released the GVL has to take it back, and so does each of
+# its callbacks.  While another thread runs Ruby code, that can wait a
+# whole time slice, about 100 ms.
+big = Random.bytes(1 << 20)
+busy_ops = ops.merge(
+  'encrypt 1 MB String' => -> { crypto.encrypt(big, recipients: key) },
+  'encrypt 1 MB IO' => -> { crypto.encrypt(StringIO.new(big), recipients: key) },
+  'Key.find all' => -> { GPGME::Key.find(:public) }
+)
+puts
+puts format('%-20s %11s %11s', 'operation', 'idle', '1 busy thread')
+busy_ops.each do |name, op|
+  times = [false, true].map do |busy|
+    stop = false
+    spinner = busy && Thread.new { x = 0; x += 1 until stop }
+    start = now
+    3.times { op.call }
+    elapsed = (now - start) / 3
+    stop = true
+    spinner.join if spinner
+    elapsed
+  end
+  puts format('%-20s %s %s', name, *times.map { |t| ms(t) })
 end
 
 # GPGME.thread_safe, on by default, runs one operation at a time.
