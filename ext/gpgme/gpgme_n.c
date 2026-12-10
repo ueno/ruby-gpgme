@@ -1005,6 +1005,19 @@ gpgme_call_run (gpgme_call_t *c)
       gpgme_call_drop_results (c);
       if (is_exception (c->errinfo))
         rb_exc_raise (c->errinfo);
+      /* rb_jump_tag needs the state that the throw or the kill left in
+         errinfo.  The interrupt checks since the callback can run a
+         signal handler, and any rescue in one clears errinfo on Ruby
+         3.3 and on older 3.4 and 4.0 releases (Ruby Bug #22415).
+         Resuming the jump without it crashes.  */
+      if (rb_errinfo () != c->errinfo)
+        {
+          if (FIXNUM_P(c->errinfo))
+            rb_thread_kill (rb_thread_current ());
+          rb_raise (rb_eRuntimeError,
+                    "a signal handler ran before the jump out of a GPGME "
+                    "callback could resume");
+        }
       rb_jump_tag (c->state);
     }
   return c->err;
@@ -1060,13 +1073,12 @@ callback_with_gvl (void *arg)
          stays in errinfo until rb_jump_tag resumes them.  */
       if (is_exception (errinfo))
         rb_set_errinfo (Qnil);
-      /* The latest exception wins, as when an ensure clause raises, but
-         a throw or a kill is never dropped.  */
-      if (!c->state || is_exception (c->errinfo))
-        {
-          c->state = state;
-          c->errinfo = errinfo;
-        }
+      /* The latest jump wins, as when an ensure clause raises during
+         another jump.  An exception that arrives after a throw has
+         already replaced the throw's state in errinfo, so the throw
+         can't be resumed anyway.  */
+      c->state = state;
+      c->errinfo = errinfo;
     }
   return NULL;
 }

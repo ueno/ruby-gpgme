@@ -415,6 +415,90 @@ describe "GVL release" do
     end
   end
 
+  it "raises a later exception after a callback threw" do
+    later = Class.new(StandardError)
+    keys = GPGME::Key.find(:public, KEYS.first[:sha])
+    plain = GPGME::Data.new(Random.new(1).bytes(32 << 20))
+    thrown = Queue.new
+    main = Thread.current
+    raiser = Thread.new do
+      thrown.pop
+      main.raise(later)
+    end
+
+    GPGME::Ctx.new(always_trust: true) do |ctx|
+      # The operation goes on after the progress callback throws.  The
+      # exception from Thread#raise then arrives in a later callback and
+      # replaces the throw, as when an ensure clause raises during one.
+      ctx.set_progress_callback(proc do |*|
+        if thrown.empty?
+          thrown << true
+          throw :stop
+        end
+      end)
+      assert_raises(later) do
+        catch(:stop) do
+          GPGME::gpgme_op_encrypt(ctx, keys, GPGME::ENCRYPT_ALWAYS_TRUST,
+                                  plain, GPGME::Data.new)
+        end
+        sleep 1 # Let the raise arrive if the call ended first.
+      end
+      raiser.join
+    end
+  end
+
+  it "survives a signal handler that runs after a callback threw" do
+    skip "needs SIGUSR1" unless Signal.list.key?('USR1')
+    # A rescue in a signal handler clears the state that the throw left
+    # behind, on Rubies without the fix for Bug #22415.  The call must
+    # then raise instead of resuming a throw it no longer has.
+    handled = 0
+    old = Signal.trap('USR1') do
+      handled += 1
+      begin
+        raise "handled"
+      rescue RuntimeError
+      end
+    end
+    thrown = Queue.new
+    done = false
+    killer = Thread.new do
+      loop do
+        thrown.pop
+        break if done
+        Process.kill('USR1', Process.pid)
+      end
+    end
+    begin
+      keys = GPGME::Key.find(:public, KEYS.first[:sha])
+      GPGME::Ctx.new(always_trust: true) do |ctx|
+        20.times do
+          data = callback_data(TEXT[:plain]) do
+            thrown << true
+            throw :stop, :thrown
+          end
+          result = begin
+            catch(:stop) do
+              ctx.encrypt(keys, data, GPGME::Data.new,
+                          GPGME::ENCRYPT_ALWAYS_TRUST)
+              :not_thrown
+            end
+          rescue RuntimeError => e
+            assert_match(/signal handler/, e.message)
+            :thrown
+          end
+          assert_equal :thrown, result
+        end
+      end
+    ensure
+      done = true
+      thrown << true
+      killer.join
+      Signal.trap('USR1', old || 'DEFAULT')
+    end
+    assert_operator handled, :>, 0
+  end
+
   it "lets a callback use its own busy context after GC.compact" do
     skip "GC compaction not supported" unless GC.respond_to?(:verify_compaction_references)
     keys = GPGME::Key.find(:public, KEYS.first[:sha])
